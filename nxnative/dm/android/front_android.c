@@ -12,6 +12,7 @@
 #include "pad_slots.h"
 #include "pad_assignment.h"
 #include "overlay_layout.h"
+#include "stick_axis.h"
 #include "pixel_font.h"
 #include "saves_android.h"
 #include <math.h>
@@ -491,7 +492,7 @@ static uint64_t key_bit(int32_t k) {   // Nintendo layout by position: the botto
     default: return 0;
     }
 }
-static int32_t axis(float v) { if (v > -0.12f && v < 0.12f) return 0; return (int32_t)(v * DM_STICK_MAX); }
+static int32_t axis(float v) { return dm_stick_axis(v); }
 static uint64_t pad_axis_buttons(const float axes[8]) {
     uint64_t b = 0;
     if (axes[4] > 0.5f) b |= DM_BTN_ZL;
@@ -504,7 +505,7 @@ static uint64_t pad_axis_buttons(const float axes[8]) {
 }
 JNIEXPORT void JNICALL Java_org_nx2a_ExternalActivity_assignmentPreview(JNIEnv *env, jclass cls, jint id, jfloat x, jfloat y) {
     (void)env; (void)cls; pthread_mutex_lock(&g_slot_mu);
-    int32_t a[4] = {axis(x), -axis(y), 0, 0}; int source = assignment_device(id);
+    int32_t a[4] = {0}; dm_stick_xy(x, -y, &a[0], &a[1]); int source = assignment_device(id);
     if (source) pa_axes(&g_assign.input[source - 1], a, &g_assign_clock);
     pthread_mutex_unlock(&g_slot_mu);
 }
@@ -515,7 +516,8 @@ JNIEXPORT void JNICALL Java_org_nx2a_ExternalActivity_assignmentPreviewButton(JN
 }
 static void pad_publish(int p) {   // caller holds g_slot_mu
     uint64_t b = g_btn[p] | (p ? 0 : g_shake_btn) | pad_axis_buttons(g_ax[p]);
-    dm_pad_set_player(p, b, axis(g_ax[p][0]), -axis(g_ax[p][1]), axis(g_ax[p][2]), -axis(g_ax[p][3]));   // Android's y grows downward, the Switch's upward
+    int32_t lx, ly, rx, ry; dm_stick_xy(g_ax[p][0], g_ax[p][1], &lx, &ly); dm_stick_xy(g_ax[p][2], g_ax[p][3], &rx, &ry);
+    dm_pad_set_player(p, b, lx, -ly, rx, -ry);   // Android's y grows downward, the Switch's upward
 }
 static const void *pad_owner(int id) { return (const void *)((uintptr_t)(uint32_t)id + 1); }   // the slot table's key for a device id (never null)
 // Devices that sent input and hold no slot, so the input thread asks Java about each once: st 0, not a controller as pad_watch counts one (a keyboard's or a
@@ -1374,7 +1376,9 @@ static int handle_event(AInputEvent *e) {
         // Idle reports still release game inputs, but only a mapped axis outside its dead zone takes over from touch, or takes a player.
         int id = AInputEvent_getDeviceId(e), live = axis(axes[0]) || axis(axes[1]) || axis(axes[2]) || axis(axes[3]) || pad_axis_buttons(axes);
         if (atomic_load(&g_assign_active) && pad_dev_kind(id) == 1) {
-            char key[64]; pad_key_now(id, key, sizeof key); int32_t a[4] = {axis(axes[0]), -axis(axes[1]), axis(axes[2]), -axis(axes[3])};
+            char key[64]; pad_key_now(id, key, sizeof key); int32_t a[4];
+            dm_stick_xy(axes[0], -axes[1], &a[0], &a[1]);
+            dm_stick_xy(axes[2], -axes[3], &a[2], &a[3]);
             pthread_mutex_lock(&g_slot_mu); int source = assignment_attach(id, key);
             if (source) { int i = source - 1; pad_assignment_input *s = &g_assign.input[i]; g_assign_axis_buttons[i] = pad_axis_buttons(axes); s->buttons = g_assign_keys[i] | g_assign_axis_buttons[i]; pa_axes(s, a, &g_assign_clock); if (!atomic_load(&g_menu)) { if (live) assignment_rumble_use(source, id); assignment_publish(); } }
             pthread_mutex_unlock(&g_slot_mu);
@@ -1566,6 +1570,7 @@ static void *host_thread(void *a) {
     atomic_store(&g_running, 1);
     int rc = main(2, argv);
     LOG("host returned %d", rc);
+    { void hlecount_flush(void); hlecount_flush(); }   // DM_HLECOUNT: nnMain's normal return also leaves by _exit, which does not run atexit
     dm_perf_gpu_release();   // the game ended itself: the device-wide KGSL property outlives the process (perf_android.c)
     _exit(rc);
 }
