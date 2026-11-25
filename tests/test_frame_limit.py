@@ -15,7 +15,7 @@ class FrameLimit(unittest.TestCase):
         source = (ROOT / 'nxnative/dm/android/front_android.c').read_text()
         first = source.index('static void settings_load(void) {')
         last = source.index('void dm_lan_android_start(', first)
-        code = source[first:last]
+        code = source[source.index('static int fps_opt_parse'):source.index('static int fps_opt_press')] + source[first:last]
         startup = source[source.index('static _Atomic int g_limit_alternate'):source.index('static _Atomic int g_set_opacity')]
         harness = r'''
 #include <assert.h>
@@ -28,6 +28,7 @@ class FrameLimit(unittest.TestCase):
 #define LOG(...) ((void)0)
 static char g_root[512] = ".";
 static _Atomic int g_set_overlay = 1, g_set_rumble = 1, g_set_fps, g_set_limit, g_active_limit;
+static _Atomic int g_set_sr, g_set_sharp, g_fps_opts = FPSO_DEFAULT;
 static _Atomic int g_set_opacity = 60, g_set_grid, g_set_labels = -1;
 static _Atomic int g_cust[2][2][OV_N][4];
 static const char *const LAYOUT_NAMES[2] = {"tablet", "phone"};

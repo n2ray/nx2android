@@ -72,6 +72,16 @@ class AndroidProfiles(unittest.TestCase):
         for v in ('10', '85', '42'):
             with self.assertRaises(android_profile.ProfileError, msg=v): android_profile.load(profile_dir([('status', 'boots'), ('setting', f'opacity={v}')]).name)
 
+    def test_sharpness_setting(self):   # super resolution's Sharpness slider, 0..100 by 25 (front_android.c settings_load sharpness=)
+        d = profile_dir([('status', 'boots'), ('setting', 'sharpness=75')])
+        self.assertEqual(android_profile.load(d.name).settings, {'sharpness': '75'})
+        with self.assertRaises(android_profile.ProfileError): android_profile.load(profile_dir([('status', 'boots'), ('setting', 'sharpness=60')]).name)
+
+    def test_sr_setting(self):   # super resolution, off or on (the pause menu's row, front_android.c settings_load sr=)
+        d = profile_dir([('status', 'boots'), ('setting', 'sr=1')])
+        self.assertEqual(android_profile.load(d.name).settings, {'sr': '1'})
+        with self.assertRaises(android_profile.ProfileError): android_profile.load(profile_dir([('status', 'boots'), ('setting', 'sr=2')]).name)
+
     def test_default_package(self):
         d = profile_dir([('status', 'boots')])
         self.assertEqual(android_profile.load(d.name).package, 'org.nx2a.t0100000000aaa000')
@@ -207,6 +217,26 @@ class DataPack(unittest.TestCase):
 
 
 class Experimental(unittest.TestCase):
+    def test_unreal_provisional_alias_region_leaves_a_heap(self):
+        from porter.upstream import profile_guess
+
+        imports = {'nvnBootstrapLoader', profile_guess.HEAP_API}
+        facts = {
+            'mods': {'main': {'imports': imports, 'far': False, 'bss': 0}},
+            'romfs': {'root': set(), 'exts': {'.pak': 1}},
+        }
+        for markers, resource, alias, heap in (
+            ({'Unreal 4'}, 0x1000000, 0x1008000000, 0x08000000),
+            (set(), 0x1000000, 0x118000000, 0x08000000),
+            ({'Unreal 4'}, 0, 0x10000000, 0xD0000000),
+        ):
+            with self.subTest(markers=markers, resource=resource):
+                rows = profile_guess.guess(dict(facts, main_markers=markers, sysres=resource), hooks=set())
+                reserve, alias_region, stack = (int(rows[key][0], 0) for key in ('mem_reserve', 'mem_alias', 'mem_stack'))
+                self.assertEqual(alias_region, alias)
+                # hle_svc.c places the guest heap after a 256 MiB prefix, the alias region and the stack.
+                self.assertEqual(reserve - 0x10000000 - alias_region - stack, heap)
+
     def test_ios_profile_copied_with_experimental_android_tsv(self):   # an iOS-only profile is copied out of the repository, never edited in place
         ios_only = '010099C022B96000'   # Super Mario Galaxy: an iOS profile without android.tsv or patches.py (it renders with Vulkan itself, which the Android host does not take)
         t = Path(tempfile.mkdtemp(prefix='nx2a_test_exp_')); environ = dict(os.environ)
@@ -423,6 +453,20 @@ class Misc(unittest.TestCase):
             work.mkdir(); (work / 'x').write_bytes(b'\0' * 2**20); pipeline.Port.check_space(p)   # a build folder already there counts
         finally: shutil.disk_usage = real
 
+    def test_disk_space_counts_only_the_selected_dump(self):   # one dump picked out of a folder of games: the others are not being ported (SMBW asked for 4,000 GB)
+        from types import SimpleNamespace as NS
+        d = Path(tempfile.mkdtemp(prefix='nx2a_test_game_')); g = d / 'g.nsp'; g.write_bytes(b'\0' * 2**20)
+        other = d / 'other.nsp'
+        with open(other, 'wb') as f: f.truncate(4 * 2**30)   # a sparse 4 GB: big for the estimator, nothing on the disk
+        p = NS(o=NS(folder=d, dump=g), work=d / 'build'); real = shutil.disk_usage
+        try:
+            shutil.disk_usage = lambda _: NS(free=2**30 + 2**22)   # enough for the selected dump alone (about 1 GB + 2 MB), not for the folder (about 9 GB)
+            pipeline.Port.check_space(p)
+            p.o = NS(folder=d, dump=None)
+            with self.assertRaises(pipeline.BuildError): pipeline.Port.check_space(p)
+        finally:
+            shutil.disk_usage = real; other.unlink()
+
 
 def _hfs0(files):   # an HFS0 of (name, data): the XCI's partitions (hash fields left zero: nothing here reads them)
     strs = b''.join(n.encode() + b'\0' for n, _ in files); ent, off = b'', 0
@@ -633,6 +677,21 @@ class Saves(unittest.TestCase):   # porter/saves.py: the save folders on the dev
 
 class UnrealShaders(unittest.TestCase):
     """porter/pipeline.py device_ue: the Unreal shader code archives decoded with the game's own Oodle decoder, in rounds"""
+
+    def test_cached_shader_archives_do_not_require_adb(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp); (d / 'RomFS').mkdir(); (d / 'ue_shaders').mkdir()
+            (d / 'RomFS/game.pak').write_bytes(b'pak')
+            (d / 'ue_shaders/stamp').write_text(pipeline.nsp.ue_stamp(d))
+            p = SimpleNamespace(game=d, g=mock.Mock(), dirs={'v1': d}, versions=['v1'], tools={}, app_name='test')
+            kinds = {k: (False, '') for k in ('oodle_packs', 'glslc_capture', 'ue_legacy')}
+            kinds.update(graphics=('nvn', ''), ue_decode=(True, 'Unreal shader archive'))
+            with mock.patch.object(pipeline.profile_guess, 'build_sources', return_value=kinds), mock.patch.object(pipeline, 'Adb') as adb:
+                pipeline.Port.check_graphics(p)
+                adb.assert_not_called()
+                (d / 'RomFS/game.pak').write_bytes(b'changed archive')
+                with self.assertRaises(pipeline.BuildError): pipeline.Port.check_graphics(p)
 
     class FakePort:
         """the parts of Port.device_ue it uses"""
