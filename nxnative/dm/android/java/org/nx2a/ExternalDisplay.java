@@ -3,6 +3,7 @@ package org.nx2a;
 import android.app.Activity;
 import android.app.Presentation;
 import android.content.Context;
+import android.graphics.Point;
 import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -13,6 +14,7 @@ import android.view.SurfaceView;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
+import java.io.FileOutputStream;
 import java.io.IOException;
 
 /** Routes an optional presentation surface to the host; all calls run on the UI thread. */
@@ -20,6 +22,7 @@ public final class ExternalDisplay implements DisplayManager.DisplayListener {
     public interface Listener {
         void surfaceChanged(Surface surface, int width, int height);
         void surfaceLost();
+        default void aspectChanged(int factor) { }
     }
 
     private final Activity activity;
@@ -29,6 +32,8 @@ public final class ExternalDisplay implements DisplayManager.DisplayListener {
     private int displayId = Display.INVALID_DISPLAY;
     private boolean active;
     private boolean surfaceLive;
+    private SurfaceView view;
+    private int surfaceWidth, surfaceHeight;
 
     public ExternalDisplay(Activity activity, Listener listener) {
         this.activity = activity;
@@ -53,6 +58,8 @@ public final class ExternalDisplay implements DisplayManager.DisplayListener {
     private void dismiss() {
         Presentation old = presentation;
         presentation = null;
+        view = null;
+        surfaceWidth = surfaceHeight = 0;
         displayId = Display.INVALID_DISPLAY;
         if (surfaceLive) { surfaceLive = false; listener.surfaceLost(); }
         if (old != null) old.dismiss();
@@ -67,13 +74,15 @@ public final class ExternalDisplay implements DisplayManager.DisplayListener {
         dismiss();
         Presentation next = new Presentation(activity, selected);
         SurfaceView view = new SurfaceView(next.getContext());
-        int[] size = canvasSize();
+        Point displaySize = new Point(); selected.getRealSize(displaySize);
+        int[] size = canvasSize(activity, displaySize.x, displaySize.y);
         if (size != null) view.getHolder().setFixedSize(size[0], size[1]);
         view.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder holder) { }
             @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
                 if (presentation != next || !active) return;
                 surfaceLive = true;
+                surfaceWidth = width; surfaceHeight = height;
                 listener.surfaceChanged(holder.getSurface(), width, height);
             }
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
@@ -84,17 +93,62 @@ public final class ExternalDisplay implements DisplayManager.DisplayListener {
         });
         next.setContentView(view);
         presentation = next;
+        this.view = view;
         displayId = selected.getDisplayId();
         try { next.show(); }
         catch (RuntimeException e) { dismiss(); }
     }
 
-    private int[] canvasSize() {
+    static String readCanvas(Activity activity) {
         File root = activity.getExternalFilesDir(null);
         if (root == null) return null;
         try (BufferedReader in = new BufferedReader(new FileReader(new File(root, "external_canvas.txt")))) {
-            return parseCanvasSize(in.readLine());
+            return in.readLine();
         } catch (IOException ignored) { return null; }
+    }
+
+    static boolean writeCanvas(Activity activity, String value) {
+        File root = activity.getExternalFilesDir(null);
+        if (root == null) return false;
+        try (FileOutputStream out = new FileOutputStream(new File(root, "external_canvas.txt"))) {
+            out.write((value + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return true;
+        } catch (IOException ignored) { return false; }
+    }
+
+    static int[] canvasSize(Activity activity, int width, int height) {
+        return canvasForDisplay(readCanvas(activity), width, height);
+    }
+
+    static int[] canvasForDisplay(String value, int width, int height) {
+        int[] requested = parseCanvasSize(value);
+        if (requested == null || width <= 0 || height <= 0) return null;
+        int h = requested[1];
+        int w = Math.max(1, (int)Math.round((double)width * h / height));
+        if (w > 4096) { h = Math.max(1, (int)Math.round((double)h * 4096 / w)); w = 4096; }
+        return new int[]{w, h};
+    }
+
+    void applyCanvas() {
+        if (view == null || presentation == null) return;
+        Point p = new Point(); presentation.getDisplay().getRealSize(p);
+        int[] size = canvasSize(activity, p.x, p.y);
+        if (size == null) view.getHolder().setSizeFromLayout();
+        else view.getHolder().setFixedSize(size[0], size[1]);
+    }
+
+    int projectionAspect(int bufferWidth, int bufferHeight) {
+        if (presentation == null || presentation.getDisplay() == null) return 1000000;
+        Display display = presentation.getDisplay();
+        Point logical = new Point(); display.getRealSize(logical);
+        Display.Mode mode = display.getMode();
+        if (mode == null || logical.x <= 0 || logical.y <= 0 || bufferWidth <= 0 || bufferHeight <= 0) return 1000000;
+        int w = mode.getPhysicalWidth(), h = mode.getPhysicalHeight();
+        if (display.getRotation() == Surface.ROTATION_90 || display.getRotation() == Surface.ROTATION_270) { int t = w; w = h; h = t; }
+        if (w <= 0 || h <= 0) return 1000000;
+        int factor = (int)Math.round((double)w * bufferHeight * 1000000 / ((double)h * bufferWidth));
+        android.util.Log.i("nx2a-dual", "external aspect: logical " + logical.x + "x" + logical.y + ", mode " + w + "x" + h + ", buffer " + bufferWidth + "x" + bufferHeight + ", factor " + factor);
+        return factor;
     }
 
     static int[] parseCanvasSize(String line) {
@@ -109,5 +163,5 @@ public final class ExternalDisplay implements DisplayManager.DisplayListener {
 
     @Override public void onDisplayAdded(int id) { update(); }
     @Override public void onDisplayRemoved(int id) { update(); }
-    @Override public void onDisplayChanged(int id) { update(); }
+    @Override public void onDisplayChanged(int id) { update(); if (id == displayId && presentation != null) { listener.aspectChanged(projectionAspect(surfaceWidth, surfaceHeight)); applyCanvas(); } }
 }

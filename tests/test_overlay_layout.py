@@ -19,9 +19,13 @@ class OverlayLayout(unittest.TestCase):
         harness = r'''
 #include <assert.h>
 #include "overlay_layout.h"
+#include "frame_limit.h"
 static int custom_faces, custom_a, custom_x, hidden_ctl = -1, audio_available, assignment_available;
+static int alternate = 30;
+int dm_menu_limit_alternate(void) { return alternate; }
 int dm_menu_audio_available(void) { return audio_available; }
 int dm_menu_assignment_available(void) { return assignment_available; }
+int dm_menu_external_size_available(void) { return 1; }
 float dm_overlay_scale(void) { return 1; }
 int dm_overlay_off(int l, int c) { return l == 1 && c == hidden_ctl; }
 int dm_overlay_custom(int layout, int ctl, float *x, float *y, float *s) {
@@ -89,10 +93,14 @@ int main(void) {
     assert(ov_drag_pos(1100, 600, 1013, 50) == 506.5f);
     assert(ov_drag_pos(1100, 505, 1013, 50) == 508);
 
-    assert(ov_menu_item(0, 5) == OVM_PAD && ov_menu_item(0, 6) == -1 && ov_menu_item(1, 5) == -1);
+    assert(dm_frame_limit_valid(0) && dm_frame_limit_valid(30) && dm_frame_limit_valid(60) && !dm_frame_limit_valid(40));
+    assert(dm_frame_limit_step(0, 30, 1, 1) == 30 && dm_frame_limit_step(30, 30, 1, 1) == 0);
+    alternate = 0; assert(ov_menu_item(1, 2) == OVM_MODE && OVM_ROWS == OVM_ROWS_MAX - 1); alternate = 30;
+    assert(ov_menu_item(0, 5) == OVM_PAD && ov_menu_item(0, 6) == -1 && ov_menu_item(1, 6) == -1);
+    assert(ov_menu_item(1, 2) == OVM_LIMIT);
     assert(ov_menu_item(1, OVM_ROWS - 1) == OVM_RESUME);
     audio_available = 1;
-    assert(ov_menu_item(1, 5) == OVM_AUDIO);
+    assert(ov_menu_item(1, 6) == OVM_AUDIO);
     assignment_available = 1; assert(ov_menu_item(0, 6) == OVM_ASSIGN);
     const float screens[][2] = {{915, 412}, {1216, 760}, {2400, 1080}, {1080, 2400}};
     for (unsigned s = 0; s < sizeof screens / sizeof screens[0]; s++) {

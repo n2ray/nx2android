@@ -47,6 +47,7 @@ import java.io.IOException;
 public class ExternalActivity extends NativeActivity implements ExternalDisplay.Listener {
     static { System.loadLibrary("dmhost"); }
     private static native void externalSurface(Surface surface);
+    private static native void externalAspect(int factor);
     private static native void externalInput(long buttons, int lx, int ly, int rx, int ry, boolean menu);
     private static native void externalAudio(int deviceId);
     private static native int externalAudioSelected();
@@ -162,13 +163,16 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
         super.onStop();
     }
     @Override public void surfaceChanged(Surface surface, int width, int height) {
+        externalAspect(external != null ? external.projectionAspect(width, height) : 1000000);
         externalSurface(surface);
         if (!phonePad.isShowing()) phonePad.show();
         phonePad.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         phonePad.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         android.util.Log.i("nx2a-dual", "external surface " + width + "x" + height + "; phone pad shown");
     }
+    @Override public void aspectChanged(int factor) { externalAspect(factor); }
     @Override public void surfaceLost() {
+        externalAspect(1000000);
         releasePad();
         if (phonePad.isShowing()) phonePad.dismiss();
         externalSurface(null);
@@ -197,6 +201,23 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
 
     public void openAudioMenu() { runOnUiThread(this::showAudioMenu); }
     public void openControllerAssignment() { runOnUiThread(this::showControllerAssignment); }
+    public void openExternalCanvasMenu() { runOnUiThread(this::showExternalCanvasMenu); }
+    private void showExternalCanvasMenu() {
+        String[] labels = {"Auto", "720p", "1080p", "1440p", "2160p"};
+        String[] values = {"auto", "1280x720", "1920x1080", "2560x1440", "3840x2160"};
+        String current = ExternalDisplay.readCanvas(this);
+        int selected = 0;
+        for (int i = 1; i < values.length; i++) if (values[i].equals(current)) selected = i;
+        new AlertDialog.Builder(this).setTitle("External resolution")
+            .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                if (!ExternalDisplay.writeCanvas(this, values[which])) {
+                    android.widget.Toast.makeText(this, "Could not save external canvas size", android.widget.Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (external != null) external.applyCanvas();
+                dialog.dismiss();
+            }).setNegativeButton("Cancel", null).show();
+    }
     private void showControllerAssignment() {
         if (assignmentDialog != null && assignmentDialog.isShowing()) return;
         assignmentStart();
