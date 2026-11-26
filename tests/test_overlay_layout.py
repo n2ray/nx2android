@@ -98,13 +98,14 @@ int main(void) {
     assert(ov_drag_pos(1100, 600, 1013, 50) == 506.5f);
     assert(ov_drag_pos(1100, 505, 1013, 50) == 508);
 
-    // Six rows a tab: the gamepad's settings then the audio picker (a device may not offer it), the Game tab the picture's
+    // Seven rows a tab: the gamepad's settings (Stick area after Edit layout) then the audio picker (a device may not offer it), the Game tab the picture's
     assert(ov_menu_item(0, OVM_ROWS - 1) == OVM_RESUME);
     assert(ov_menu_item(1, 1) == OVM_FPS && ov_menu_item(1, 2) == OVM_SR && ov_menu_item(1, 3) == OVM_SHARP && ov_menu_item(1, 6) == OVM_IMPORT && ov_menu_item(1, 7) == OVM_EXTERNAL_SIZE && ov_menu_item(1, 8) == OVM_LIMIT);
+    assert(ov_menu_item(0, 3) == OVM_EDIT && ov_menu_item(0, 4) == OVM_ZONE && ov_menu_item(0, 5) == OVM_RUMBLE);
     audio_available = 0;
-    assert(ov_menu_item(0, 6) == -1);
+    assert(ov_menu_item(0, 7) == -1);
     audio_available = 1;
-    assert(ov_menu_item(0, 6) == OVM_AUDIO && ov_menu_item(0, 5) == OVM_PAD);
+    assert(ov_menu_item(0, 7) == OVM_AUDIO && ov_menu_item(0, 6) == OVM_PAD);
     ui_zh = 0;
     assert(!strcmp(OVM_TAB_NAMES[0], "Gamepad") && !strcmp(OVM_TAB_NAMES[1], "Game") && !strcmp(OVM_TAB_NAMES[2], "Counter") && !strcmp(OVM_TAB_NAMES[3], "Style"));
     assert(!strcmp(FPSO_POS_NAMES[0], "Top left") && !strcmp(FPSO_SIZE_NAMES[3], "Extra large"));
@@ -114,11 +115,22 @@ int main(void) {
     assert(!strcmp(FPSO_POS_NAMES[0], "左上") && !strcmp(FPSO_SIZE_NAMES[3], "特大"));
     assert(!strcmp(TR("Resume", "继续游戏"), "继续游戏"));
     ui_zh = 0;
+    assignment_available = 1;
+    assert(OVM_VIEW_ROWS == 7 && ov_menu_item(0, 8) == OVM_ASSIGN);
+    float panel[4], hit[4]; ov_menu_rect(1280, 720, panel);
+    for (int tab = 0; tab <= 1; tab++) {
+        int offset = ov_menu_scroll_limit(tab);
+        for (int row = tab ? 7 : 8; row <= 8; row++) {
+            assert(ov_menu_scroll_rowrect(panel, tab, offset, row, hit));
+            assert(ov_menu_scroll_row_at(hit[0]+hit[2]/2, hit[1]+hit[3]/2, 1280, 720, tab, offset) == row);
+        }
+    }
+    assignment_available = 0;
     const float screens[][2] = {{915, 412}, {1216, 760}, {2400, 1080}, {1080, 2400}};
     for (unsigned s = 0; s < sizeof screens / sizeof screens[0]; s++) {
         float W = screens[s][0], H = screens[s][1], step = H / OVE_GRID_ROWS, p[4];
         ov_menu_rect(W, H, p);
-        for (int row = 0; row < OVM_ROWS; row++) {
+        for (int row = 0; row < OVM_VIEW_ROWS; row++) {
             float r[4]; ov_menu_rowrect(p, row, r);
             assert(ov_menu_row_at(r[0] + r[2] / 2, r[1] + r[3] / 2, W, H) == row);
         }

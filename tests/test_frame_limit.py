@@ -28,7 +28,7 @@ class FrameLimit(unittest.TestCase):
 #define LOG(...) ((void)0)
 static char g_root[512] = ".";
 static _Atomic int g_set_overlay = 1, g_set_rumble = 1, g_set_fps, g_set_limit, g_active_limit;
-static _Atomic int g_set_sr, g_set_sharp, g_fps_opts = FPSO_DEFAULT;
+static _Atomic int g_set_zone, g_set_sr, g_set_sharp, g_fps_opts = FPSO_DEFAULT;
 static _Atomic int g_set_opacity = 60, g_set_grid, g_set_labels = -1;
 static _Atomic int g_cust[2][2][OV_N][4];
 static const char *const LAYOUT_NAMES[2] = {"tablet", "phone"};

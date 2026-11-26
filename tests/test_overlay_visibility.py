@@ -31,6 +31,7 @@ class OverlayVisibility(unittest.TestCase):
         limit = front[front.index('static void menu_limit('):front.index('static void menu_java(')]
         menu = front[front.index('static void menu_do('):front.index('static void menu_touch(')]
         events = front[front.index('static void touch_event(AInputEvent *e) {'):front.index('static int on_input(')]
+        zone = csrc.between(front, 'static int zone_stick(', 'static void touch_event(AInputEvent *e) {')   # Stick area half screen (issue #589)
         harness = r'''
 #include <assert.h>
 #include <stdatomic.h>
@@ -60,8 +61,8 @@ static _Atomic int g_car_pad_w, g_car_pad_h;
 #include "stick_axis.h"
 static _Atomic int g_set_overlay, g_overlay, g_pads, g_edit, g_menu_btn = 1;
 static _Atomic int g_cust[2][2][OV_N][4];
-static _Atomic int g_set_rumble, g_set_fps, g_set_sr, g_set_labels, g_menu_tab, g_sv_st;
-static _Atomic int g_set_limit, g_fps_ver;
+static _Atomic int g_set_rumble, g_set_fps, g_set_sr, g_set_labels, g_menu_tab, g_sv_st, g_set_zone, g_fps_ver, g_stick_at[2][2];
+static _Atomic int g_set_limit;
 int dm_menu_limit_alternate(void) { return 30; }
 static int layout, saves;
 int dm_overlay_layout(void) { return layout; }
@@ -166,7 +167,7 @@ void dm_input_set(uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
 }
 void dm_touch_set(const dm_touch *points, int n) { (void)points; touches = n; }
 static void (*dm_picture_rect)(float r[4]);
-''' + pad + publish + events + r'''
+''' + pad + zone + publish + events + r'''
 static void controls(int shown);
 static void input_handoff(int test) {
     width = layout ? 2400 : 1920; height = 1080;
