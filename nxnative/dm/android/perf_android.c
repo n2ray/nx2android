@@ -260,20 +260,12 @@ static int64_t g_last_change, g_last_up, g_up_hold = 2000000000; static int g_ok
 static int g_nshown;
 static _Atomic int g_android_game_mode, g_game_mode_performance;
 static _Atomic int g_fps_pin = -1;
-int dm_user_present_hz(void);
-int dm_nvn_fps_step_cap(void);
 void dm_perf_game_mode(int mode) { atomic_store(&g_android_game_mode, mode); }   // main-thread onResume; policy changes stay on the presenting thread
 static int adaptive_enabled(void) {
     return atomic_load(&g_adapt) && !atomic_load(&g_game_mode_performance);
 }
 static void game_mode_sync(void) {   // presenting thread only: publish cached policy to guest acquire without environment reads there
     static unsigned frames; static int explicit_override;
-    static int last_selected;
-    int selected = dm_user_present_hz();
-    if (selected != last_selected) {
-        last_selected = selected; g_step = 0; g_nwork = g_nshown = g_ok_frames = 0;
-        g_last_change = g_last_up = 0; g_up_hold = 2000000000;
-    }
     if (frames++ % 30 == 0) {
         atomic_store(&g_adapt, dm_pacing_adaptive(&explicit_override));   // dm_pacing.c
         int v = dm_pacing_pin();
@@ -312,8 +304,6 @@ uint64_t dm_present_period_adapt(uint64_t period) { uint64_t r = period_adapt(pe
 static uint64_t period_adapt(uint64_t period) {
     g_game_period = period;
     if (!period) return period;
-    int selected = dm_user_present_hz();
-    if (selected > 0 && !dm_nvn_fps_step_cap()) return period;
     if (!adaptive_enabled()) {
         g_step = fps_cap_step();   // the ceiling's present-thread wait is pacing, not work for ADPF load hints
         return g_step && (uint64_t)STEPS[g_step] > period ? (uint64_t)STEPS[g_step] : period;

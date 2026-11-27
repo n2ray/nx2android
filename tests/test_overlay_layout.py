@@ -21,10 +21,7 @@ class OverlayLayout(unittest.TestCase):
 #include <assert.h>
 #include <string.h>
 #include "overlay_layout.h"
-#include "frame_limit.h"
 static int custom_faces, custom_a, custom_x, hidden_ctl = -1, audio_available, assignment_available, ui_zh;
-static int alternate = 30;
-int dm_menu_limit_alternate(void) { return alternate; }
 int dm_ui_zh(void) { return ui_zh; }
 int dm_menu_audio_available(void) { return audio_available; }
 int dm_menu_assignment_available(void) { return assignment_available; }
@@ -100,7 +97,7 @@ int main(void) {
 
     // Seven rows a tab: the gamepad's settings (Stick area after Edit layout) then the audio picker (a device may not offer it), the Game tab the picture's
     assert(ov_menu_item(0, OVM_ROWS - 1) == OVM_RESUME);
-    assert(ov_menu_item(1, 1) == OVM_FPS && ov_menu_item(1, 2) == OVM_SR && ov_menu_item(1, 3) == OVM_SHARP && ov_menu_item(1, 6) == OVM_IMPORT && ov_menu_item(1, 7) == OVM_EXTERNAL_SIZE && ov_menu_item(1, 8) == OVM_LIMIT);
+    assert(ov_menu_item(1, 1) == OVM_FPS && ov_menu_item(1, 2) == OVM_SR && ov_menu_item(1, 3) == OVM_SHARP && ov_menu_item(1, 6) == OVM_IMPORT && ov_menu_item(1, 7) == OVM_EXTERNAL_SIZE && ov_menu_item(1, 8) == -1);
     assert(ov_menu_item(0, 3) == OVM_EDIT && ov_menu_item(0, 4) == OVM_ZONE && ov_menu_item(0, 5) == OVM_RUMBLE);
     audio_available = 0;
     assert(ov_menu_item(0, 7) == -1);
@@ -120,10 +117,10 @@ int main(void) {
     float panel[4], hit[4]; ov_menu_rect(1280, 720, panel);
     for (int tab = 0; tab <= 1; tab++) {
         int offset = ov_menu_scroll_limit(tab);
-        for (int row = tab ? 7 : 8; row <= 8; row++) {
-            assert(ov_menu_scroll_rowrect(panel, tab, offset, row, hit));
-            assert(ov_menu_scroll_row_at(hit[0]+hit[2]/2, hit[1]+hit[3]/2, 1280, 720, tab, offset) == row);
-        }
+        int row = tab ? 7 : 8;
+        assert(ov_menu_scroll_rowrect(panel, tab, offset, row, hit));
+        assert(ov_menu_scroll_row_at(hit[0]+hit[2]/2, hit[1]+hit[3]/2, 1280, 720, tab, offset) == row);
+        if (tab) assert(!ov_menu_scroll_rowrect(panel, tab, offset, 8, hit));
     }
     assignment_available = 0;
     const float screens[][2] = {{915, 412}, {1216, 760}, {2400, 1080}, {1080, 2400}};

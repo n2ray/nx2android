@@ -28,7 +28,6 @@ class OverlayVisibility(unittest.TestCase):
         visible = front[front.index('int dm_overlay_visible(void)'):front.index('int dm_overlay_layout(void)')]
         hidden = front[front.index('int dm_overlay_hidden('):front.index('float dm_overlay_opacity(')]
         hit = front[front.index('static int ctl_at('):front.index('// dragging the menu button:')]
-        limit = front[front.index('static void menu_limit('):front.index('static void menu_java(')]
         menu = front[front.index('static void menu_do('):front.index('static void menu_touch(')]
         events = front[front.index('static void touch_event(AInputEvent *e) {'):front.index('static int on_input(')]
         zone = csrc.between(front, 'static int zone_stick(', 'static void touch_event(AInputEvent *e) {')   # Stick area half screen (issue #589)
@@ -39,7 +38,6 @@ class OverlayVisibility(unittest.TestCase):
 #include <string.h>
 #include "front.h"
 #include "overlay_layout.h"
-#include "frame_limit.h"
 #include "pad_slots.h"
 #include "pad_assignment.h"
 static _Atomic int g_assign_active, g_assign_dialog;
@@ -62,8 +60,6 @@ static _Atomic int g_car_pad_w, g_car_pad_h;
 static _Atomic int g_set_overlay, g_overlay, g_pads, g_edit, g_menu_btn = 1;
 static _Atomic int g_cust[2][2][OV_N][4];
 static _Atomic int g_set_rumble, g_set_fps, g_set_sr, g_set_labels, g_menu_tab, g_sv_st, g_set_zone, g_fps_ver, g_stick_at[2][2];
-static _Atomic int g_set_limit;
-int dm_menu_limit_alternate(void) { return 30; }
 static int layout, saves;
 int dm_overlay_layout(void) { return layout; }
 float dm_overlay_scale(void) { return 1; }
@@ -85,7 +81,7 @@ static void sp_open(void) {}
 static void save_export(void) {}
 static void menu_close(void) {}
 static void dm_overlay_redraw(void) {}
-''' + visible + hidden + hit + limit + menu + r'''
+''' + visible + hidden + hit + menu + r'''
 // Synthetic Android events. The production dispatch and touch handlers below consume them.
 enum { AINPUT_SOURCE_TOUCHSCREEN = 1, AINPUT_SOURCE_GAMEPAD = 2, AINPUT_SOURCE_JOYSTICK = 4, AINPUT_SOURCE_KEYBOARD = 8 };
 enum { AINPUT_EVENT_TYPE_KEY = 1, AINPUT_EVENT_TYPE_MOTION };
@@ -439,14 +435,11 @@ int main(int argc, char **argv) {
         } else {
             // The actual menu action enables controls even with a used pad present,
             // and persists both choices through the existing settings-save path.
-            atomic_store(&g_set_overlay, 0); atomic_store(&g_set_limit, 0); saves = 0;
+            atomic_store(&g_set_overlay, 0); saves = 0;
             menu_do(OVM_OVERLAY);
             assert(saves == 1 && dm_overlay_visible() == 1); controls(1);
             menu_do(OVM_OVERLAY);
             assert(saves == 2 && dm_overlay_visible() == 2); controls(0);
-            menu_do(OVM_LIMIT); assert(atomic_load(&g_set_limit) == 30 && saves == 3);
-            menu_do(OVM_LIMIT); assert(atomic_load(&g_set_limit) == 0 && saves == 4);
-            menu_do(OVM_LIMIT); assert(atomic_load(&g_set_limit) == 30 && saves == 5);
         }
     }
     return 0;

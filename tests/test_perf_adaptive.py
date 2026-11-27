@@ -30,14 +30,11 @@ class AdaptiveFrameRate(unittest.TestCase):
 #include <stdlib.h>
 #include <string.h>
 #define LOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
-static int selected_rate, step_cap;
 #ifdef _WIN32  // MinGW (the Windows release runner) has no setenv; "NAME=" removes the variable
 static int setenv(const char *k, const char *v, int o) { char s[256]; (void)o; snprintf(s, sizeof s, "%s=%s", k, v); return _putenv(s); }
 static int unsetenv(const char *k) { char s[256]; snprintf(s, sizeof s, "%s=", k); return _putenv(s); }
 #endif
 ''' + csrc.PACING_INCLUDE + controller + r'''
-int dm_user_present_hz(void) { return selected_rate; }
-int dm_nvn_fps_step_cap(void) { return step_cap; }
 static int64_t mixed_work(int i) { return i % 64 < 48 ? 15000000 : 27000000; }
 int main(int argc, char **argv) {
     (void)argv;
@@ -46,11 +43,6 @@ int main(int argc, char **argv) {
     if (median) setenv("DM_ADAPT_UP_PCT", "50", 1); else unsetenv("DM_ADAPT_UP_PCT");
     game_mode_sync();   // presenting-frame policy initialization
     assert(dm_present_period_adapt(16666667) == 16666667);
-    selected_rate = 30; game_mode_sync(); g_step = 1;
-    assert(dm_present_period_adapt(33333333) == 33333333);
-    step_cap = 30; assert(dm_present_period_adapt(16666667) == 25000000);
-    step_cap = 0; selected_rate = 0; game_mode_sync();
-    assert(g_step == 0 && dm_present_period_adapt(16666667) == 16666667);
     g_step = 1; g_last_change = 1000000000ll; g_up_hold = 20000000000ll;
     g_nwork = 64; g_nshown = 64;
     for (int i = 0; i < 64; i++) g_work_hist[i] = mixed_work(i);

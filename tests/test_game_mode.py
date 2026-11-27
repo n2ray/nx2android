@@ -87,8 +87,6 @@ class GameMode(unittest.TestCase):
     def compile_run(self, source, includes=()):
         cc = shutil.which('cc') or shutil.which('clang')
         if not cc: self.skipTest('C compiler required')
-        if 'int dm_user_present_hz(void);' in source:
-            source += '\nint dm_user_present_hz(void) { return 0; }\nint dm_nvn_fps_step_cap(void) { return 0; }\n'
         with tempfile.TemporaryDirectory(prefix='nx2a_game_mode_') as temp:
             c = Path(temp) / 'test.c'; exe = Path(temp) / 'test'; c.write_text(source, encoding='utf-8'); csrc.pacing_files(temp)   # perf_android.c asks dm_pacing.c
             result = subprocess.run([cc, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-I' + temp, *['-I' + str(x) for x in includes], str(c), '-o', str(exe)], capture_output=True, text=True)
