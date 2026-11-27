@@ -54,7 +54,7 @@ static void assignment_axes(int s, uint64_t b, const int32_t a[4]) { (void)s; (v
 static int assignment_device(int id) { (void)id; return 0; }
 static int assignment_attach(int id, const char *key) { (void)id; (void)key; return 0; }
 static void menu_java(void *method) { (void)method; }
-static void *g_assignment_menu_method, *g_audio_menu_method, *g_external_size_menu_method;
+static void *g_toggle_external_method, *g_assignment_menu_method, *g_audio_menu_method, *g_external_size_menu_method;
 static _Atomic int g_car_pad_w, g_car_pad_h;
 #include "stick_axis.h"
 static _Atomic int g_set_overlay, g_overlay, g_pads, g_edit, g_menu_btn = 1;

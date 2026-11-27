@@ -69,6 +69,18 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
     private static ExternalActivity carOwner;
     private boolean car, carStarted, phonePadStopped;
     private Button reconnect;
+    private static native void externalPolicyState(int state);
+    public void toggleAutoExternal() {
+        runOnUiThread(() -> {
+            if (external == null) return;
+            external.toggleAuto();
+            externalPolicyState(external.autoEnabled() ? 1 : 0);
+        });
+    }
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (external != null) external.update();
+    }
     private ExternalDisplay external;
     private View pad;
     private Dialog phonePad;
@@ -122,10 +134,11 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
         phonePad.setContentView(pad);
         external = new ExternalDisplay(this, this);
         external.start();
+        externalPolicyState(external.autoEnabled() ? 1 : 0);
     }
     @Override protected void onDestroy() {
         if (carOwner == this) { carOwner = null; CarPadActivity.close(); externalCarPad(0, 0, 0); }
-        if (external != null) external.stop();
+        if (external != null) { external.stop(); externalPolicyState(-1); }
         if (phonePad != null) phonePad.dismiss();
         if (audioDialog != null) audioDialog.dismiss();
         if (assignmentDialog != null) assignmentDialog.dismiss();
