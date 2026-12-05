@@ -26,8 +26,8 @@ VK_FNS(VK_DEF) VK_DEV_FNS(VK_DEF)
 static PFN_vkGetInstanceProcAddr p_vkGetInstanceProcAddr;
 vkdev_t V;
 char g_vk_driver[32] = "VULKAN";   // (gfx_vk.h)
-static int g_occ_precise;
 #include "gfx_vk_pipeline_cache.inc"
+#include "gfx_vk_occlusion.inc"   // NVN samples-passed counting: the counter's semantics and the query ring's accounting, no Vulkan (dm/host/tests/t_occlusion.c)
 pthread_mutex_t g_vk_queue_mu = PTHREAD_MUTEX_INITIALIZER;   // VkQueue access is externally synchronized: submissions and presents
 
 // DM_VK_MEM_DIAG=1 at startup: observe copied-pool costs without changing memory protection or rendering.
@@ -230,6 +230,8 @@ void vk_init(void) {
         "VK_EXT_texel_buffer_alignment", "VK_EXT_4444_formats", "VK_KHR_shader_integer_dot_product", "VK_EXT_private_data"};
     for (unsigned i = 0; !v12 && i < sizeof promo12 / sizeof *promo12 && non < 64; i++) if (has_ext(ex, ne, promo12[i])) { on[non++] = promo12[i]; npromo++; }
     for (unsigned i = 0; !v13 && i < sizeof promo13 / sizeof *promo13 && non < 64; i++) if (has_ext(ex, ne, promo13[i])) { on[non++] = promo13[i]; npromo++; }
+    // the translator declares ViewportIndex outputs with the extension's capability (ShaderViewportIndexLayerEXT), which needs the extension enabled on 1.2 as well
+    if (v12 && non < 64 && has_ext(ex, ne, "VK_EXT_shader_viewport_index_layer")) on[non++] = "VK_EXT_shader_viewport_index_layer";
     // features: what the replay uses when the device has it. VkPhysicalDeviceVulkan11/12/13Features are valid only on a 1.2 / 1.3 device (a 1.1 driver ignores
     // them and nothing would be enabled); below that, the same features come through Vulkan 1.1's own structs and those of the extensions enabled above (xf)
     static const struct { const char *ext; VkStructureType s; } XF[] = {   // ext NULL: Vulkan 1.1 core, VkPhysicalDeviceVulkan11Features's members
@@ -267,6 +269,8 @@ void vk_init(void) {
     // imageless framebuffers need render pass 2 (gfx_vk_exec.c rp_get): core in 1.2, else its extension
     V.has_draw_count = v12 ? f12.drawIndirectCount : is_on(on, non, "VK_KHR_draw_indirect_count");
     V.has_imageless = v12 ? f12.imagelessFramebuffer : featx(xf, nxf, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES)[0] && is_on(on, non, "VK_KHR_create_renderpass2");
+    V.has_vp_out = is_on(on, non, "VK_EXT_shader_viewport_index_layer");
+    if (!V.has_vp_out) VKLOG("no VK_EXT_shader_viewport_index_layer: vertex shaders' ViewportIndex outputs are dropped");
     if (!V.has_imageless && !V.has_dynrender) die("[vk] the device has neither dynamic rendering nor imageless framebuffers with render pass 2: passes cannot be begun");
     if (!v13) VKLOG("Vulkan %u.%u device: %u extensions enabled for the features promoted to 1.2 / 1.3; dynamic rendering %s", VK_API_VERSION_MAJOR(V.props.apiVersion),
                     VK_API_VERSION_MINOR(V.props.apiVersion), npromo, V.has_dynrender ? "yes" : "no (render pass objects only)");
@@ -295,8 +299,9 @@ void vk_init(void) {
     V.has_depth_clip_ctl = fdc.depthClipControl && has_ext(ex, ne, "VK_EXT_depth_clip_control");
     V.has_dtiming = has_ext(ex, ne, "VK_GOOGLE_display_timing");   // frame pacing on the display (gfx_vk_present.c pace_*)
     V.has_bc = ff.features.textureCompressionBC; V.has_astc = ff.features.textureCompressionASTC_LDR; V.has_gs = ff.features.geometryShader;
+    V.has_hqreset = v12 ? f12.hostQueryReset : featx(xf, nxf, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES)[0];
+    V.oq_precise = ff.features.occlusionQueryPrecise;
     V.has_gs_pointsize = ff.features.shaderTessellationAndGeometryPointSize;
-    g_occ_precise = ff.features.occlusionQueryPrecise;
     { const char *e = getenv("DM_VK_X_BC_CPU"); if (e && atoi(e)) V.has_bc = 0; }   // (start-up) BC textures decoded on the CPU as on a device without them (gfx_vk_tex.c bc_decode)
     V.max_aniso = ff.features.samplerAnisotropy ? fminf(16, V.props.limits.maxSamplerAnisotropy) : 1;
     // subgroups: where the shaders' votes, ballots and shuffles may run; a module whose stage lacks them runs as subgroups of one invocation (gfx_vk_shader.c, spv_one_lane).
@@ -321,6 +326,14 @@ void vk_init(void) {
                 (unsigned long long)V.tbuf_align_uniform, V.tbuf_single_uniform ? "yes" : "no",
                 (unsigned long long)V.tbuf_align_storage, V.tbuf_single_storage ? "yes" : "no",
                 (unsigned long long)V.props.limits.minTexelBufferOffsetAlignment);
+          // DM_VK_X_TBUF_SINGLE=0 (start-up): the single-texel offsets are not used, so a buffer texture at an offset under the alignment is read from a copy (gfx_vk_tex.c
+          // vk_tbuf_view), as on a driver without them. Issue #707: Fire Emblem: Three Houses' eye tables sit 32 bytes past a multiple of 64; the Adreno 830 has no single-texel
+          // offsets and reads them from the copy with clean faces, an Adreno 840 shows black squares and noise on the faces: this tells whether its direct views are the cause
+          const char *e = getenv("DM_VK_X_TBUF_SINGLE");
+          if (e && !atoi(e) && (V.tbuf_single_uniform || V.tbuf_single_storage)) {
+              V.tbuf_single_uniform = V.tbuf_single_storage = 0;
+              VKLOG("texel buffer single-texel offsets not used (DM_VK_X_TBUF_SINGLE=0): buffer textures under the alignment are read from a copy");
+          }
       }
       int ctl = v13 ? f13.subgroupSizeControl : featx(xf, nxf, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES)[0];   // (enabled below with the rest of the chain)
       V.sg_size = sg.subgroupSize; V.sg_stages = sg.supportedStages; V.sg_ops = sg.supportedOperations; V.sg_quad_all = sg.quadOperationsInAllStages;
@@ -1215,38 +1228,23 @@ static VkQueryPool g_tsq; uint64_t g_gpu_ns;
 // the size holds steady
 enum { CQ = 64 };
 static VkQueryPool g_cq;
-enum { OCC_MAX = 8192 };
-typedef struct occ_segment { _Atomic unsigned refs; uint64_t value; } occ_segment;
-typedef struct { unsigned n; int unknown; occ_segment *v[]; } occ_snapshot;
-static VkQueryPool g_oq;
-static int g_occ_enabled, g_occ_counting, g_occ_open = -1, g_occ_unknown;
-static occ_segment **g_occ_list; static unsigned g_occ_n, g_occ_cap;
-static void occ_release(occ_segment *s) { if (atomic_fetch_sub(&s->refs, 1) == 1) free(s); }
-static void occ_clear(void) { for (unsigned i = 0; i < g_occ_n; i++) occ_release(g_occ_list[i]); g_occ_n = 0; g_occ_unknown = 0; }
-static occ_snapshot *occ_snapshot_make(void) {
-    occ_snapshot *p = malloc(sizeof *p + g_occ_n * sizeof *p->v);
-    if (!p) return NULL;
-    p->n = g_occ_n; p->unknown = g_occ_unknown || !g_occ_counting;
-    for (unsigned i = 0; i < p->n; i++) { p->v[i] = g_occ_list[i]; atomic_fetch_add(&p->v[i]->refs, 1); }
-    return p;
-}
-static uint64_t occ_snapshot_finish(occ_snapshot *p) {
-    if (!p) return 1u << 20;
-    uint64_t n = p->unknown ? 1u << 20 : 0;
-    for (unsigned i = 0; i < p->n; i++) { uint64_t v = p->v[i]->value; n = UINT64_MAX - n < v ? UINT64_MAX : n + v; occ_release(p->v[i]); }
-    free(p); return n;
-}
+// Occlusion queries: one pool shared by every submission, its slots recycled by the completion thread with hostQueryReset (a device without it cannot give a
+// query back while later submissions use the pool, so it keeps the constant). One query per run of draws between two counter ops inside a pass, so the cost
+// follows the game's counter ops rather than its draws (FFR's hall: 506 reports and 563 queries a frame for 1425 draws)
+enum { OQ_N = 8192, OQ_DEFAULT = 1 };   // on by default: the counter exists for the game's own culling, so a profile opts out only when measured to lose
+static VkQueryPool g_oqpool; static int g_oq_precise;   // precise: exact sample counts, else a query answers only zero / nonzero (what a visibility test reads)
 #define SCRATCH_BLOCK (8u << 20)
 typedef struct { VkBuffer b; VkDeviceMemory m; uint8_t *p; VkDeviceSize size, used; } scratch_blk;
 typedef struct { int kind; void *a; void *b; } dfree_t;   // 0 buffer+memory, 1 image+memory, 2 view
-typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; int q; occ_snapshot *occ; } post_op;
+typedef struct { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; int q; uint64_t oq0; uint32_t oqn, oql; } post_op;   // q: a timestamp counter's query in g_cq, or -1
+// kind 3: a samples-passed report's segment (oq0/oqn its queries by sequence number, oql the draws of it that count one sample without a query, mode a reset
+// since the last report), added to the running count and written at its submission's completion; kind 4: a samples-passed reset's queries, given back unread
 struct vksub {
     VkCommandPool pool; VkCommandBuffer up, main; int up_used;
     VkCommandBuffer mains[MAIN_CBS]; int nmain_alloc, nmain_used, cb_err;
     VkCommandBuffer ups[MAIN_CBS]; int nup_alloc, nup_used; int nmain_sent;   // upload command buffers in order (one per part sent early), main buffers already submitted   // the submission's main command buffers in order (vk_cmd_split); main = the one being recorded
     uint64_t fence;   // the fence this slot last committed with (0 = never)
     int ncq;          // timestamp counter queries used in this submission (g_cq)
-    occ_segment *occ[OCC_MAX]; unsigned nocc;
     scratch_blk *blk; int nblk, capblk;
     VkDescriptorPool *dp; int ndp, capdp, dp_cur;
     uint32_t dp_used[9], dp_sets; int dp_counted; int no_ts;   // what pool dp_cur has given out (vk_alloc_set)
@@ -1254,18 +1252,6 @@ struct vksub {
     post_op *post; int npost, cappost;
     struct { uint64_t lo, hi; } gw[64]; int ngw, readback_ranges;   // GPU writes into pool memory in this submission (sub_gpu_wrote), for pools_copy_back: nearby ones merged, and once full each joins the nearest
 };
-static void occ_complete(vksub_t *s, int slot, int valid) {
-    unsigned n = s->nocc;
-    uint64_t *values = valid && n ? malloc((size_t)n * sizeof *values) : NULL;
-    if (values && vkGetQueryPoolResults(V.dev, g_oq, (uint32_t)slot * OCC_MAX, n, (size_t)n * sizeof *values, values, sizeof *values, VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) { free(values); values = NULL; }
-    for (unsigned i = 0; i < n; i++) {
-        uint64_t value;
-        if (values) s->occ[i]->value = values[i];
-        else if (valid && vkGetQueryPoolResults(V.dev, g_oq, (uint32_t)slot * OCC_MAX + i, 1, sizeof value, &value, sizeof value, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) s->occ[i]->value = value;
-        occ_release(s->occ[i]);
-    }
-    free(values);
-}
 enum { GW_SUB = 64 };
 static vksub_t g_slot[NSLOT]; static int g_cur = -1; uint64_t g_cmd_gen;   // g_cmd_gen: main command buffers begun (gfx_vk_exec.c bind cache)
 static pthread_mutex_t g_df_mu = PTHREAD_MUTEX_INITIALIZER;   // the slots' deferred-free lists (df, ndf, capdf): df_add says why
@@ -1373,13 +1359,15 @@ static void slots_init(void) {
     if (V.props.limits.timestampComputeAndGraphics && vkCreateQueryPool(V.dev, &qi, NULL, &g_tsq)) g_tsq = VK_NULL_HANDLE;
     VkQueryPoolCreateInfo cqi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, NSLOT * CQ};
     if (!g_tsq || vkCreateQueryPool(V.dev, &cqi, NULL, &g_cq)) g_cq = VK_NULL_HANDLE;
-    { const char *e = getenv("DM_VK_OCCLUSION"), *mt = getenv("DM_VK_MT_REPLAY");
-      if (e && atoi(e) && !(mt && atoi(mt)) && g_occ_precise && vkCmdBeginQuery && vkCmdEndQuery) {
-          VkQueryPoolCreateInfo oq = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_OCCLUSION, NSLOT * OCC_MAX};
-          if (vkCreateQueryPool(V.dev, &oq, NULL, &g_oq) == VK_SUCCESS) g_occ_enabled = 1;
-      }
-      if (e && atoi(e)) VKLOG("occlusion queries %s", g_occ_enabled ? "enabled" : "unavailable; reporting visible"); }
     { const char *e = getenv("DM_VK_PASS_TIMES"); if (e && atoi(e)) { VkQueryPoolCreateInfo pq = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, NSLOT * PASSQ * 2}; if (vkCreateQueryPool(V.dev, &pq, NULL, &g_pq)) g_pq = VK_NULL_HANDLE; } }
+    { const char *e = getenv("DM_VK_OCCLUSION"); int want = e ? atoi(e) : OQ_DEFAULT;
+      const char *pe = getenv("DM_VK_OCCLUSION_PRECISE"); g_oq_precise = V.oq_precise && (!pe || atoi(pe));
+      if (want && V.has_hqreset && vkCmdBeginQuery && vkCmdEndQuery && vkResetQueryPool) {
+          VkQueryPoolCreateInfo oi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_OCCLUSION, OQ_N};
+          if (!vkCreateQueryPool(V.dev, &oi, NULL, &g_oqpool)) { vkResetQueryPool(V.dev, g_oqpool, 0, OQ_N); vk_oq_init(1, OQ_N);
+              VKLOG("occlusion queries: counted on the GPU (%s; a ring of %d; DM_VK_OCCLUSION=0: the constant)", g_oq_precise ? "precise counts" : "not precise: a nonzero count for any sample", OQ_N); } }
+      if (!g_oqpool) { vk_oq_init(0, OQ_N);
+          if (want) VKLOG("occlusion queries: %s: every samples-passed report writes the constant", V.has_hqreset ? "no occlusion query pool" : "no hostQueryReset"); } }
     for (int i = 0; i < NSLOT; i++) {
         // not TRANSIENT, and reset by command buffer (see slot_recycle)
         VkCommandPoolCreateInfo ci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, V.qf};
@@ -1405,7 +1393,7 @@ static void wait_fence(uint64_t f) {
 static int g_prereset = -1;
 static void slot_recycle(vksub_t *s) {   // the GPU has passed this slot's last submission: free what it held, rewind its allocators
     if (g_prereset < 0) { const char *e = getenv("DM_VK_X_NOPRERESET"); g_prereset = !(e && atoi(e)); }
-    if (g_prereset || g_occ_enabled) mtl_wait(s->fence, ~0ull); else wait_fence(s->fence);
+    if (g_prereset) mtl_wait(s->fence, ~0ull); else wait_fence(s->fence);
     pthread_mutex_lock(&g_df_mu); dfree_t *df = s->df; int ndf = s->ndf; s->df = NULL; s->ndf = s->capdf = 0; pthread_mutex_unlock(&g_df_mu);   // the list taken whole: a game thread may add to it meanwhile
     for (int i = 0; i < ndf; i++) {
         dfree_t *d = &df[i];
@@ -1624,8 +1612,6 @@ static void begin_segment(int continuing) {
     if (g_tsq) { vkCmdResetQueryPool(s->main, g_tsq, 2 * (uint32_t)g_cur, 2); vkCmdWriteTimestamp(s->main, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_tsq, 2 * (uint32_t)g_cur); }
     if (g_cq) vkCmdResetQueryPool(s->main, g_cq, (uint32_t)g_cur * CQ, CQ);
     s->ncq = 0;
-    if (g_oq) vkCmdResetQueryPool(s->main, g_oq, (uint32_t)g_cur * OCC_MAX, OCC_MAX);
-    s->nocc = 0;
     g_npass[g_cur] = 0; if (pass_times_on()) vkCmdResetQueryPool(s->main, g_pq, (uint32_t)(g_cur * PASSQ * 2), PASSQ * 2);
     if (continuing) vk_exec_resume(); else vk_exec_reset();
 }
@@ -1634,24 +1620,28 @@ void vk_sub_resume(void) { begin_segment(1); }
 void mtl_sub_event(volatile uint32_t *val, uint32_t mode, uint32_t v) { post((post_op){1, val, mode, v, 0, 0, -1}); }
 void mtl_sub_counter(uint64_t addr, uint32_t type) {
     vksub_t *s = cur(); int q = -1;
-    if (g_occ_enabled && type == NVN_COUNTER_TYPE_SAMPLES_PASSED) {
-        vk_occ_end(); post((post_op){.kind = 2, .addr = addr, .type = type, .q = -1, .occ = occ_snapshot_make()}); return;
-    }
     if (g_cq && (type == 0 || type == 0x10) && s->ncq < CQ) { q = g_cur * CQ + s->ncq++; vkCmdWriteTimestamp(vk_cmd(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, g_cq, (uint32_t)q); }
     post((post_op){2, NULL, 0, 0, addr, type, q});
 }
-void vk_occ_reset(void) { if (!g_occ_enabled) return; vk_occ_end(); occ_clear(); g_occ_counting = 1; }
-void vk_occ_end(void) { if (g_occ_open < 0) return; vkCmdEndQuery(vk_cmd(), g_oq, (uint32_t)g_occ_open); g_occ_open = -1; }
-void vk_occ_begin(void) {
-    if (!g_occ_enabled || !g_occ_counting || g_occ_open >= 0 || g_occ_unknown) return;
-    vksub_t *s = cur();
-    if (s->nocc == OCC_MAX) { static int warned; if (!warned++) VKLOG("occlusion slots exhausted; reporting visible until the next reset"); g_occ_unknown = 1; return; }
-    if (g_occ_n == g_occ_cap) { unsigned cap = g_occ_cap ? g_occ_cap * 2 : 64; void *p = realloc(g_occ_list, cap * sizeof *g_occ_list); if (!p) { g_occ_unknown = 1; return; } g_occ_list = p; g_occ_cap = cap; }
-    occ_segment *p = malloc(sizeof *p); if (!p) { g_occ_unknown = 1; return; }
-    atomic_init(&p->refs, 2); p->value = 1u << 20;
-    unsigned i = s->nocc++; s->occ[i] = p; g_occ_list[g_occ_n++] = p;
-    g_occ_open = g_cur * OCC_MAX + (int)i;
-    vkCmdBeginQuery(vk_cmd(), g_oq, (uint32_t)g_occ_open, VK_QUERY_CONTROL_PRECISE_BIT);
+// ---- samples-passed (occlusion) counting: the replay records the queries here, the completion thread adds them up (gfx_vk_occlusion.inc) ----
+// A committed draw: begins the query its run of draws counts into, if none is open in this pass. Off, or a segment no report reads, this does nothing
+void vk_oq_begin_draw(void) { int q = vk_oq_draw(); if (q >= 0) vkCmdBeginQuery(vk_cmd(), g_oqpool, (uint32_t)q, g_oq_precise ? VK_QUERY_CONTROL_PRECISE_BIT : 0); }
+// A query lives inside one render pass instance: it ends at the pass end, and at a report or reset that falls inside the pass
+void vk_oq_end_pass(void) { int q = vk_oq_close(); if (q >= 0) vkCmdEndQuery(vk_cmd(), g_oqpool, (uint32_t)q); }
+void vk_oq_draw_skipped(void) { vk_oq_lost(); }   // a draw the replay left out while counting: what is not known reads as visible
+int vk_oq_enabled(void) { return vk_oq_on(); }   // the walker's gate: off, a samples-passed reset stays the no-op it was and no extra post op is made
+int vk_oq_stats_line(char *b, size_t n, double frames) { int r = vk_oq_stats(b, n, frames); vk_oq_stats_clear(); return r; }   // the replay statistics' occlusion line, per window (gfx_vk_present.c)
+void vk_sub_samples_reset(void) {   // OP_RESET_COUNTER(SAMPLES_PASSED): only its unread queries need an op; the zero rides the next report
+    vk_oq_end_pass();
+    oq_seg s; vk_oq_reset(&s);
+    if (s.nq) post((post_op){4, NULL, 0, 0, 0, NVN_COUNTER_TYPE_SAMPLES_PASSED, -1, s.q0, s.nq, 0});
+}
+int vk_sub_samples_passed(uint64_t addr) {   // OP_REPORT_COUNTER(SAMPLES_PASSED): 1 counted, 0 the constant (the render condition's kind depends on it)
+    vk_oq_end_pass();
+    oq_seg s;
+    if (vk_oq_report(&s)) { post((post_op){3, NULL, s.fresh, 0, addr, NVN_COUNTER_TYPE_SAMPLES_PASSED, -1, s.q0, s.nq, s.lost}); return 1; }
+    post((post_op){2, NULL, 0, 0, addr, NVN_COUNTER_TYPE_SAMPLES_PASSED, -1, 0, 0, 0});   // the constant, as before (off, or no reset before it)
+    return 0;
 }
 static VkMemoryBarrier2 full_barrier(void) {
     return (VkMemoryBarrier2){VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, NULL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -1915,6 +1905,27 @@ static void pass_spike_flush(void) {
     }
     g_nsf = 0; g_sf_tot = 0;
 }
+// ---- occlusion queries at completion: read a segment's results (no wait) and give its slots back to the ring ----
+enum { OQ_RB = 64 };   // queries read and reset per call: the ring wraps, so a segment is taken in contiguous runs of its slots
+static void oq_slots_back(uint64_t q0, uint32_t nq) {
+    for (uint64_t q = q0; q < q0 + nq;) {
+        uint32_t s = (uint32_t)(q % OQ_N), k = (uint32_t)(q0 + nq - q < OQ_N - s ? q0 + nq - q : OQ_N - s); if (k > OQ_RB) k = OQ_RB;
+        vkResetQueryPool(V.dev, g_oqpool, s, k); q += k;
+    }
+    vk_oq_give(q0, nq);
+}
+static uint64_t oq_take(uint64_t q0, uint32_t nq, uint32_t *unav) {
+    uint64_t sum = 0; *unav = 0;
+    for (uint64_t q = q0; q < q0 + nq;) {
+        uint32_t s = (uint32_t)(q % OQ_N), k = (uint32_t)(q0 + nq - q < OQ_N - s ? q0 + nq - q : OQ_N - s); if (k > OQ_RB) k = OQ_RB;
+        uint64_t r[2 * OQ_RB];
+        VkResult e = vkGetQueryPoolResults(V.dev, g_oqpool, s, k, 16 * (size_t)k, r, 16, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        for (uint32_t i = 0; i < k; i++) { if (e != VK_SUCCESS || !r[2 * i + 1]) { sum++; (*unav)++; } else sum += r[2 * i]; }   // unavailable after its fence: one sample, visible
+        q += k;
+    }
+    oq_slots_back(q0, nq);
+    return sum;
+}
 static void *completion_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "dm-vk-complete");
     for (;;) {
@@ -1922,7 +1933,6 @@ static void *completion_main(void *a) {
         while (!g_ch) pthread_cond_wait(&g_ccv, &g_cmu);
         cpend *c = g_ch; pthread_mutex_unlock(&g_cmu);
         if (V.has_timeline) wait_fence(c->fence); else { VkResult r = vkWaitForFences(V.dev, 1, &g_fring[c->fence % NFRING], VK_TRUE, UINT64_MAX); if (r != VK_SUCCESS) die("[vk] GPU fence wait did not complete: %d", r); }
-        if (g_occ_enabled && c->rslot >= 0) occ_complete(&g_slot[c->rslot], c->rslot, c->slot >= 0);
         if (g_shadow_pools && c->rslot >= 0) pools_copy_back(&g_slot[c->rslot]);
         if (g_tsq && c->slot >= 0) { uint64_t t[2]; if (vkGetQueryPoolResults(V.dev, g_tsq, 2 * (uint32_t)c->slot, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0])
             { uint64_t ns = (uint64_t)((double)(t[1] - t[0]) * V.props.limits.timestampPeriod); g_gpu_ns += ns; int k = (int)(c->frame % 64);
@@ -1948,6 +1958,12 @@ static void *completion_main(void *a) {
         for (int i = 0; i < c->n; i++) {
             post_op *o = &c->ops[i];
             if (o->kind == 1) { if (o->mode == 1) *o->val += o->v; else *o->val = o->v; continue; }
+            if (o->kind == 4) { oq_slots_back(o->oq0, o->oqn); continue; }   // a samples-passed reset: its queries go back unread (the zero rides the next report)
+            if (o->kind == 3) {   // a samples-passed report: its segment added to the running count, in submission order
+                uint32_t unav; uint64_t sum = oq_take(o->oq0, o->oqn, &unav);
+                oq_seg s = {o->oq0, o->oqn, o->oql, o->mode}; uint64_t rec[2] = {vk_oq_add(&s, sum, unav), ts_end};
+                memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec); continue;
+            }
             // The guest measures frame time as the difference of two reports; back-dating each to its own submission's completion compressed
             // that difference (the completion thread drains several submissions in one burst), so Unreal's automatic resolution read 17 ms of a
             // frame that took 33 ms and raised the resolution. A report without a usable query takes the submission's end on the same map.
@@ -1955,7 +1971,7 @@ static void *completion_main(void *a) {
             if (o->q >= 0 && tend && vkGetQueryPoolResults(V.dev, g_cq, (uint32_t)o->q, 1, 8, &tq, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && tq && tq <= tend)
                 ts = g_ts_o + (uint64_t)((double)tq * V.props.limits.timestampPeriod * DM_GAME_GPU_TICK_NUM / 625);
             // render_cond: a timestamp report's counter field is 0, as on the GPU (gfx_vk_exec.c render_cond evaluates conditions on it)
-            uint64_t rec[2] = {o->type == 0 || o->type == 0x10 ? (DM_GAME_RENDER_COND ? 0 : ts) : o->type == NVN_COUNTER_TYPE_SAMPLES_PASSED ? (g_occ_enabled ? occ_snapshot_finish(o->occ) : (1u << 20)) : 0, ts}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
+            uint64_t rec[2] = {o->type == 0 || o->type == 0x10 ? (DM_GAME_RENDER_COND ? 0 : ts) : o->type == NVN_COUNTER_TYPE_SAMPLES_PASSED ? (1u << 20) : 0, ts}; memcpy((void *)(uintptr_t)o->addr, rec, sizeof rec);
         }
         pthread_mutex_lock(&g_cmu); g_ch = c->next; if (!g_ch) g_ct = NULL; pthread_mutex_unlock(&g_cmu);
         if (g_prereset > 0 && c->rslot >= 0) { vksub_t *s = &g_slot[c->rslot];   // its command buffers reset here (slot_recycle); the slot is not taken before g_done passes this fence

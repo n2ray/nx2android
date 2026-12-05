@@ -53,13 +53,13 @@ static void assignment_rumble_use(int s, int id) { (void)s; (void)id; }
 static void assignment_axes(int s, uint64_t b, const int32_t a[4]) { (void)s; (void)b; (void)a; }
 static int assignment_device(int id) { (void)id; return 0; }
 static int assignment_attach(int id, const char *key) { (void)id; (void)key; return 0; }
-static void menu_java(void *method) { (void)method; }
+static void menu_java(void *method, const char *name) { (void)method; (void)name; }
 static void *g_toggle_external_method, *g_assignment_menu_method, *g_audio_menu_method, *g_external_size_menu_method;
 static _Atomic int g_car_pad_w, g_car_pad_h;
 #include "stick_axis.h"
 static _Atomic int g_set_overlay, g_overlay, g_pads, g_edit, g_menu_btn = 1;
 static _Atomic int g_cust[2][2][OV_N][4];
-static _Atomic int g_set_rumble, g_set_fps, g_set_sr, g_set_labels, g_menu_tab, g_sv_st, g_set_zone, g_fps_ver, g_stick_at[2][2];
+static _Atomic int g_set_rumble, g_set_fps, g_set_sr, g_set_labels, g_menu_tab, g_sv_st, g_set_zone, g_set_touch, g_fps_ver, g_stick_at[2][2];
 static int layout, saves;
 int dm_overlay_layout(void) { return layout; }
 float dm_overlay_scale(void) { return 1; }
@@ -404,6 +404,15 @@ static void assigned_keyboard(void) {
     width = 1920; height = 1080; atomic_store(&g_assign_active, 1);
     pa_runtime_init(&g_assign); pa_runtime_attach(&g_assign, 2);
     assert(pa_runtime_move(&g_assign, 1, 0, 0)); assert(pa_runtime_move(&g_assign, 2, 1, 0));
+    atomic_store(&g_set_overlay, 1);
+    menu_do(OVM_TOUCH);
+    assert(dm_overlay_visible() == 3); controls(0);
+    AInputEvent tap = {.source = AINPUT_SOURCE_TOUCHSCREEN, .type = AINPUT_EVENT_TYPE_MOTION,
+                       .action = AMOTION_EVENT_ACTION_DOWN, .x = width * .5f, .y = height * .5f};
+    assert(handle_event(&tap) == 1 && touches == 1);
+    tap.action = AMOTION_EVENT_ACTION_UP; assert(handle_event(&tap) == 1);
+    menu_do(OVM_TOUCH);
+    assert(dm_overlay_visible() == 1); controls(1);
     AInputEvent key = {.source = AINPUT_SOURCE_KEYBOARD, .type = AINPUT_EVENT_TYPE_KEY,
                        .key = TEST_PAD_KEY, .action = AKEY_EVENT_ACTION_DOWN, .device = 7};
     assert(handle_event(&key) == 1 && players_mask == 3 && (pad_buttons[0] & DM_BTN_A));

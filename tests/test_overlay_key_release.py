@@ -44,7 +44,7 @@ typedef struct { int source, type, key, action, device; } AInputEvent;
 #define AKeyEvent_getAction(e) ((e)->action)
 #define AKeyEvent_getRepeatCount(e) (0)
 #define LOG(...) ((void)0)
-static _Atomic int g_set_overlay = 1, g_overlay = 1, g_pad_in = -1, g_tx_on, g_menu;
+static _Atomic int g_set_overlay = 1, g_overlay = 1, g_pad_in = -1, g_tx_on, g_menu, g_set_touch;
 static int g_pad_used, vibration = -1, publications;
 static _Atomic int g_assign_active, g_assign_dialog;
 static pad_assignment_runtime g_assign;

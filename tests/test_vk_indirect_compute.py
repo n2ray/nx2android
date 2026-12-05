@@ -36,7 +36,7 @@ def production():
     for name in ('vkCreateAndroidSurfaceKHR', 'vkGetAndroidHardwareBufferPropertiesANDROID'):
         header = header.replace('X(' + name + ')', '')
     state = replay[replay.index('static struct {'):replay.index('} S;') + 4]
-    slots = 'typedef struct occ_segment occ_segment; typedef struct occ_snapshot occ_snapshot; enum { OCC_MAX = 8192 }; static int g_occ_enabled;\n' + core[core.index('#define SCRATCH_BLOCK'):core.index('static void occ_complete')] + core[core.index('enum { GW_SUB'):core.index('static uint64_t pool_merge_back')]
+    slots = core[core.index('#define SCRATCH_BLOCK'):core.index('static uint64_t pool_merge_back')]
     drvs = replay[replay.index('static uint32_t g_dispatch'):replay.index('// vk_samp_by_id without')]
     cache = replay[replay.index('enum { SETC'):replay.index('// A binding that runs past')]
     memo = replay[replay.index('enum { MEMO_CB'):replay.index('// ---------------- draws')]

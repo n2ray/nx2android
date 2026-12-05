@@ -65,6 +65,11 @@ public class CanvasCheck {
   d.start(); if(SurfaceView.last.w!=0)throw new AssertionError("auto");
   if(!ExternalDisplay.writeCanvas(a,"1280x720"))throw new AssertionError("write"); d.applyCanvas();
   if(SurfaceView.last.w!=1280||SurfaceView.last.h!=720)throw new AssertionError("live");
+  SurfaceView.Holder live=SurfaceView.last;
+  d.toggleAuto(); d.applyCanvas();
+  if(d.autoEnabled())throw new AssertionError("auto output stayed enabled");
+  d.toggleAuto();
+  if(!d.autoEnabled()||SurfaceView.last==live||SurfaceView.last.w!=1280||SurfaceView.last.h!=720)throw new AssertionError("lost resolution across toggle");
   d.stop(); d.start(); if(SurfaceView.last.w!=1280||SurfaceView.last.h!=720)throw new AssertionError("reconnect");
   ExternalDisplay.writeCanvas(a,"auto"); d.applyCanvas(); if(SurfaceView.last.w!=0)throw new AssertionError("auto restore"); d.stop();
  }
