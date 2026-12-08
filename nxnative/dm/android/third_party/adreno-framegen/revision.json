@@ -1,0 +1,10 @@
+{
+  "commit": "12733bcc6d2b5f230c457eb6238a39cc86cc5e40",
+  "files": {
+    "third_party/adreno-framegen/include/adreno_framegen.h": "d7a13c67f0961cba241f35a98673d2f7f19400817162ebb4b624acadb1b7192a",
+    "third_party/adreno-framegen/include/afg_midpoint.h": "81b6cac54264cb0d2f4999532b3c7802e163d8721b749d578851d30529ec8dd1",
+    "third_party/adreno-framegen/adapters/nx2android/interop.inc": "a0d5f83728b3ac59f4f3b46eb3c8f8bf725d14a2e20d0f64a3f31b897daf7e0d",
+    "gfx_vk_qcom.c": "54a49306a3fd7205bcaa81524678792594d06de2c3152149f11a502d1f8403a1",
+    "gfx_vk_qcom_midpoint.h": "5aa3715aeaca2dfb1e0970cea883cafbd6fe41f781a0742a0bc1d9bc953fc155"
+  }
+}

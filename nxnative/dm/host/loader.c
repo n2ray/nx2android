@@ -614,6 +614,9 @@ static void module_slack(module_t *m) { if (mprotect(m->base + m->size, MODULE_S
 static void module_slack(module_t *m) { (void)m; }
 #endif
 
+#if defined(__ANDROID__) && DM_GAME_PROGRAM_ID == 0x010028600EBDA000ull
+#include "mario_player_rate.inc"
+#endif
 static void map_image(module_t *m, const char *dir) {
     char path[1024]; snprintf(path, sizeof path, "%s/%s.patched.bin", dir, m->name);
     size_t sz; uint8_t *raw = slurp(path, &sz);
@@ -638,6 +641,9 @@ static void map_image(module_t *m, const char *dir) {
     if (m->base == MAP_FAILED) die("%s mmap", m->name);
     module_slack(m);
     memcpy(m->base, raw, sz); free(raw); revert_cuts(m, dir); install_key_page(m);
+#if defined(__ANDROID__) && DM_GAME_PROGRAM_ID == 0x010028600EBDA000ull
+    mario_player_rate_install(m);
+#endif
     uint64_t rx = (m->text_end + 0x3FFF) & ~0x3FFFull;
     if (mprotect(m->base, rx, PROT_READ | PROT_EXEC)) die("%s mprotect text", m->name);
     uint64_t po = m->patch_off & ~0x3FFFull;

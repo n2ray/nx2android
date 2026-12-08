@@ -28,11 +28,14 @@ class MenuScroll(unittest.TestCase):
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define DM_PLAYER_RATE 1
 #include "overlay_layout.h"
 #include "pixel_font.h"
 static uint8_t *font;
 static int chinese;
 int dm_ui_zh(void) { return chinese; }
+int dm_player_display_rate(void) { return 60; }
+int dm_overlay_framegen(void) { return 0; }
 int dm_fps_opts(void) { return FPSO_DEFAULT; }
 const uint8_t *dm_overlay_font(void) { return font; }
 float dm_overlay_scale(void) { return 1; }
@@ -62,7 +65,7 @@ int main(int argc,char **argv) {
         uint8_t *expected=calloc((size_t)w*h,4);assert(expected);
         ov_canvas reference={expected,w,0,0,w,h};
         int scale=(int)fmaxf(1,roundf(r[3]*.30f/PF_CAP));
-        cv_text(&reference,r[0]+r[3]*.15f,r[1]+r[3]/2,chinese?"显示帧率":"Show FPS",scale,C_DIM);
+        cv_text(&reference,r[0]+r[3]*.15f,r[1]+r[3]/2,chinese?"目标帧率":"Target FPS",scale,C_DIM);
         unsigned ink=0;
         for(unsigned y=(unsigned)r[1];y<r[1]+r[3];y++) for(unsigned x=(unsigned)r[0];x<r[0]+r[2]*.36f;x++) {
             size_t i=4*((size_t)y*w+x);
@@ -76,7 +79,7 @@ int main(int argc,char **argv) {
         for(int position=1;position<=OVM_SCROLL_UNITS;position+=137) {
             memset(pixels,0,(size_t)w*h*4);ov_menu_panel(&cv,state,position);
             float track[3];
-            float slot=ov_menu_scroll_slot(1,ov_menu_scroll_rows(position),3);
+            float slot=ov_menu_scroll_slot(1,ov_menu_scroll_rows(position),5);
             ov_menu_track((float[4]){0,0,w,h},slot,track);
             size_t knob=(size_t)(track[1])*w+(unsigned)(track[0]+.75f*track[2]);
             assert(memcmp(pixels+4*knob,C_WHITE,4)==0); // Sharpness at 75%, on the shifted row
@@ -110,6 +113,7 @@ int main(int argc,char **argv) {
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#define DM_PLAYER_RATE 1
 #include "overlay_layout.h"
 float dm_overlay_scale(void) { return 1; }
 int dm_overlay_layout(void) { return 0; }
@@ -148,16 +152,16 @@ int main(void) {
         float W=screens[n][0], H=screens[n][1], p[4], r[4]; ov_menu_rect(W,H,p);
         assert(p[0]>=0 && p[1]>=0 && p[2]<=W && p[3]<=H);
         atomic_store(&g_menu_tab,1); atomic_store(&g_menu_scroll,0); g_menu_ptr=-1; actions=0;
-        assert(ov_menu_body_count(1)==6 && ov_menu_scroll_limit(1)==1);
+        assert(ov_menu_body_count(1)==8 && ov_menu_scroll_limit(1)==3);
         assert(ov_menu_body_count(0)==7 && ov_menu_scroll_limit(0)==2);   // Gamepad: Touch input + Stick area makes seven without the audio action
-        for (int offset=0;offset<=1;offset++) for (int slot=0;slot<OVM_VIEW_ROWS;slot++) {
+        for (int offset=0;offset<=3;offset++) for (int slot=0;slot<OVM_VIEW_ROWS;slot++) {
             ov_menu_rowrect(p,slot,r);
             int row=slot==0?0:slot==OVM_VIEW_ROWS-1?OVM_ROWS-1:ov_menu_body_row(1,offset+slot-1);
             assert(ov_menu_scroll_row_at(r[0]+r[2]/2,r[1]+r[3]/2,W,H,1,offset)==row);
             assert(ov_menu_scroll_slot(1,offset,row)==slot);
             assert(ov_menu_item(1,row)>=0);  // the unavailable audio action consumes no space
         }
-        ov_menu_rowrect(p,5,r); float x=r[0]+r[2]*.2f, y=r[1]+r[3]/2, rh=r[3];
+        ov_menu_rowrect(p,4,r); float x=r[0]+r[2]*.2f, y=r[1]+r[3]/2, rh=r[3];
         touch(AMOTION_EVENT_ACTION_DOWN,x,y,W,H);
         int previous=0;
         for(int step=0;step<3;step++) {
@@ -169,12 +173,12 @@ int main(void) {
         touch(AMOTION_EVENT_ACTION_UP,x,y-.48f*rh,W,H);
         assert(atomic_load(&g_menu_scroll)==previous && actions==0); // release does not snap
         float fraction=ov_menu_scroll_rows(previous);
-        assert(ov_menu_scroll_rowrect(p,1,fraction,5,r));
+        assert(ov_menu_scroll_rowrect(p,1,fraction,4,r));
         x=r[0]+r[2]*.2f;y=r[1]+r[3]/2;
         touch(AMOTION_EVENT_ACTION_DOWN,x,y,W,H);touch(AMOTION_EVENT_ACTION_UP,x,y,W,H);
-        assert(last_action==OVM_EXPORT && actions==1); // hit test follows a fractionally shifted row
+        assert(last_action==OVM_SR && actions==1); // hit test follows a fractionally shifted row
         float sharp_track[3];
-        ov_menu_track(p,ov_menu_scroll_slot(1,fraction,3),sharp_track);
+        ov_menu_track(p,ov_menu_scroll_slot(1,fraction,5),sharp_track);
         x=sharp_track[0];y=sharp_track[1];
         touch(AMOTION_EVENT_ACTION_DOWN,x,y,W,H);
         assert(atomic_load(&g_set_sharp)==0);
@@ -182,14 +186,14 @@ int main(void) {
         assert(atomic_load(&g_set_sharp)==75);
         touch(AMOTION_EVENT_ACTION_UP,x+.74f*sharp_track[2],y+rh,W,H);
         assert(atomic_load(&g_menu_scroll)==previous && actions==1);
-        atomic_store(&g_menu_hi,3);menu_key(DM_BTN_LEFT);
+        atomic_store(&g_menu_hi,5);menu_key(DM_BTN_LEFT);
         assert(atomic_load(&g_set_sharp)==50);
         atomic_store(&g_menu_scroll,0);actions=0;
-        ov_menu_rowrect(p,5,r);x=r[0]+r[2]*.2f;y=r[1]+r[3]/2;
+        ov_menu_rowrect(p,4,r);x=r[0]+r[2]*.2f;y=r[1]+r[3]/2;
         touch(AMOTION_EVENT_ACTION_DOWN,x,y,W,H);
         touch(AMOTION_EVENT_ACTION_MOVE,x,y-3.3f*rh,W,H);
         touch(AMOTION_EVENT_ACTION_UP,x,y-3.3f*rh,W,H);
-        assert(atomic_load(&g_menu_scroll)==1*OVM_SCROLL_UNITS && actions==0); // no accidental export on swipe
+        assert(atomic_load(&g_menu_scroll)==3*OVM_SCROLL_UNITS && actions==0); // no accidental export on swipe
         ov_menu_rowrect(p,5,r); x=r[0]+r[2]*.2f; y=r[1]+r[3]/2;
         touch(AMOTION_EVENT_ACTION_DOWN,x,y,W,H); touch(AMOTION_EVENT_ACTION_UP,x,y,W,H);
         assert(last_action==OVM_IMPORT && actions==1);
