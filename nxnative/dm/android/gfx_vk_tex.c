@@ -815,6 +815,12 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
         }
         type = want;
     }
+    // DM_VK_CUBE_ATT_1LAYER (start-up, set by a game profile): a cube render target is drawn through a one-layer view of its first face instead of all six layers.
+    // Astral Chain's reflection pass binds 6-layer cube colour and depth targets but its vertex shaders write no Layer, so only face 0 is drawn; the layered
+    // framebuffer ended in a CCU write page fault and VK_ERROR_DEVICE_LOST on turnip (Odin 2, 2026-12-01)
+    if (as_attachment && nly > 1 && (im->cflags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT)) {
+        static int one = -1; if (one < 0) { const char *e = getenv("DM_VK_CUBE_ATT_1LAYER"); one = e && atoi(e) != 0; }
+        if (one) nly = 1; }
     if (as_attachment) { type = im->layers > 1 && nly > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : (im->vtype == VK_IMAGE_VIEW_TYPE_3D ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D); nlv = 1; }
     if (type == VK_IMAGE_VIEW_TYPE_2D || type == VK_IMAGE_VIEW_TYPE_1D || type == VK_IMAGE_VIEW_TYPE_3D) nly = 1;
     VkImageAspectFlags aspect = im->aspect;
@@ -849,6 +855,25 @@ VkImageView vk_tex_view_as(const tex_t *t, const view_t *vw, int dim, int arraye
     nvn_hm_put(&g_views, &im, nv);
     pthread_mutex_unlock(&g_view_mu);
     vk_view_fmt = fmt; vk_view_layers = nly; vk_view_lv0 = lv0; vk_view_nlv = nlv; vk_view_ly0 = ly0; vk_view_usage = uci.usage;
+    return view;
+}
+// A 2D view of one level and layer of a colour image in format fmt, with no swizzle: what a host draw that copies texels samples (attach 0) or draws into (attach 1;
+// gfx_vk_exec_copies.inc blit_draw). Kept in the image's view list, so it goes with the image. VK_NULL_HANDLE when the image cannot have a view in that format
+VkImageView vk_img_view(vkimg_t *im, VkFormat fmt, uint32_t lv, uint32_t ly, int attach) {
+    if (!im || im->aspect != VK_IMAGE_ASPECT_COLOR_BIT || lv >= im->levels || ly >= im->layers || im->d > 1) return VK_NULL_HANDLE;
+    if (fmt != im->fmt && (im->fixed_fmt ? fmt != srgb_twin(im->fmt) : !(im->cflags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT))) return VK_NULL_HANDLE;
+    VkImageUsageFlags want = attach ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : VK_IMAGE_USAGE_SAMPLED_BIT; if (!(im->usage & want)) return VK_NULL_HANDLE;
+    VkImageViewType type = im->layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D; VkComponentMapping swz = {0};
+    pthread_mutex_lock(&g_view_mu);
+    vview *head = nvn_hm_get(&g_views, &im);
+    for (vview *v = head; v; v = v->next)
+        if (v->type == type && v->fmt == fmt && v->lv0 == lv && v->nlv == 1 && v->ly0 == ly && v->nly == 1 && v->aspect == VK_IMAGE_ASPECT_COLOR_BIT && v->attach == (attach != 0) && !memcmp(&v->swz, &swz, sizeof swz) && (v->usage & want)) { pthread_mutex_unlock(&g_view_mu); return v->v; }
+    VkImageViewUsageCreateInfo uci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, NULL, want};
+    VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, &uci, 0, im->img, type, fmt, swz, {VK_IMAGE_ASPECT_COLOR_BIT, lv, 1, ly, 1}};
+    VkImageView view; if (vkCreateImageView(V.dev, &ci, NULL, &view)) { pthread_mutex_unlock(&g_view_mu); return VK_NULL_HANDLE; }
+    vview *nv = calloc(1, sizeof *nv); *nv = (vview){view, type, fmt, lv, 1, ly, 1, swz, VK_IMAGE_ASPECT_COLOR_BIT, attach != 0, want, head};
+    nvn_hm_put(&g_views, &im, nv);
+    pthread_mutex_unlock(&g_view_mu);
     return view;
 }
 
@@ -1066,8 +1091,8 @@ VkBufferView vk_dummy_tbuf(int storage) {
 // allowing buffer views to be created directly on the live GPU pool buffer (zero copy, same as Metal on iOS/macOS).
 // Final Fantasy Resonance (Unreal Engine 5.6) binds its Niagara sprite particles' parameters (R32F, 44/36 elements: colours, sizes)
 // at offsets 36 bytes past a multiple of Adreno's 64, computed by GPU compute shaders into the pool buffer.
-// If the driver rejects the offset, a read-only view falls back to the CPU copy (vk_ubd_read) into aligned scratch, made per bind: it reads the bytes as last copied
-// back, so parameters a compute shader wrote earlier in the same submission are stale there; a storage one keeps the dummy (its writes would go to the copy).
+// If the driver rejects the offset, a read-only view falls back to a copy into aligned scratch, made per bind: a GPU copy recorded after the GPU writes over it when there are
+// some (gfx_vk_core.c vk_tbuf_land, #707), else a CPU copy (vk_ubd_read); a storage one keeps the dummy (its writes would go to the copy).
 typedef struct { uint64_t mem, pool; uint32_t fmt, n; } tbkey;   // pool: the chunk's serial (vkpool_t.serial)
 static nvn_hmap g_tbuf_cache = {.klen = sizeof(tbkey)}; static pthread_mutex_t g_tbuf_mu = PTHREAD_MUTEX_INITIALIZER;
 // A pool chunk goes (gfx_vk_core.c mtl_pool_del): the views over its buffer leave the cache and are destroyed once the GPU is past the submission open or next (vk_defer_free_bview,
@@ -1086,6 +1111,7 @@ void vk_tbuf_drop_pool(uint64_t serial) {
         pthread_mutex_unlock(&g_tbuf_mu);
         for (int j = 0; j < nv; j++) vk_defer_free_bview(vs[j]);
     }
+    vk_tbuf_gpu_forget(serial);   // (its GPU-copied tables)
 }
 unsigned g_tbuf_copies;   // views over a per-bind copy in scratch memory (gfx_vk_exec.c stage_set: such a stage is not kept for later draws, rmemo)
 VkBufferView vk_tbuf_view(const tex_t *t, int storage) {
@@ -1147,7 +1173,10 @@ VkBufferView vk_tbuf_view(const tex_t *t, int storage) {
             // The bind is already inside a render pass (prepare_draw begins it before stage_set): record no copy there, as Vulkan forbids it. The CPU copy the host used
             // before the direct views is what is left for a driver that does not allow this offset.
             VkDeviceSize n = (VkDeviceSize)t->d.width * f->bpb, so; VkBuffer sb; void vk_ubd_read(uint64_t a, uint64_t n, uint8_t *dst);
+            // a table the GPU wrote and copied on the GPU after it (#707: gfx_vk_core.c vk_tbuf_land), else a CPU copy of its bytes now
+            if ((v = vk_tbuf_gpu_view((uint64_t)(uintptr_t)t->mem, n, t->d.format, f->vk, pl->serial, sa))) { g_tbuf_copies++; pthread_mutex_unlock(&g_tbuf_mu); return v; }
             uint8_t *p = vk_scratch(n, sa, &sb, &so); vk_ubd_read((uint64_t)(uintptr_t)t->mem, n, p);
+            if (vk_tbuf_probe_on()) vk_tbuf_probe_copy((uint64_t)(uintptr_t)t->mem, n, t->d.format, p);   // DM_VK_X_TBUF_PROBE (gfx_vk_core.c, #707)
             VkBufferViewCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, NULL, 0, sb, f->vk, so, n};
             if (vkCreateBufferView(V.dev, &ci, NULL, &v)) v = VK_NULL_HANDLE; else { vk_defer_free_bview(v); g_tbuf_copies++; }
             static unsigned nc; if (nc++ < 4) VKLOG("buffer texture at a misaligned offset (%llu, not a multiple of %llu; format %#x, %u elements): read from a copy", (unsigned long long)off, (unsigned long long)sa, t->d.format, t->d.width);

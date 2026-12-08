@@ -12,6 +12,12 @@
 | App package | `org.nx2a.supermario3dworld` |
 | Needs | a GPU that reads BC-compressed textures (Adreno, Xclipse; not Mali or PowerVR) |
 
+The profile sets these for you (`android.tsv`); a player changes the pause menu ones in the game, and the env rows in the data pack's `env.txt`:
+
+| Row | What it does |
+|---|---|
+| `DM_FRAMEGEN_NATIVE_PACING=1` | Keep the game frame period; interpolate only native 30 Hz or slower frames |
+
 Read the profile's porting log in the comment header of [`android.tsv`](android.tsv). Back to the [games list](../../../../README.md#games).
 <!-- end of the game facts -->
 

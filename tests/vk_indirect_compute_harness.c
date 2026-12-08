@@ -49,6 +49,7 @@ void vk_pass_ts(int a, uint32_t b, uint32_t c, uint32_t d, uint32_t e) {}
 int vk_readback_ranges(void) { return 0; }
 void vk_readback_unknown(void) { abort(); }
 void vk_gpu_wrote(uint64_t a, uint64_t n) {}
+void vk_cross_invalidate(uint64_t a, uint64_t n) { (void)a; (void)n; }
 static void sub_gpu_wrote(uint64_t a, uint64_t n) {}
 uint64_t vk_fence_done(void) { return 0; }
 static uint64_t mem_handle(uint64_t h) { abort(); }
@@ -71,6 +72,7 @@ VkBufferView vk_dummy_tbuf(int storage) { abort(); }
 VkImageView vk_dummy_view(int a, int b, int c, int d, int e) { abort(); }
 void vk_end_pass(void) { S.pass_open = 0; }
 int vk_sub_open(void) { return 1; }
+void vk_tbuf_land(VkCommandBuffer cb) { (void)cb; }   // gfx_vk_core.c (#707): no buffer textures read from a copy here
 VkCommandBuffer vk_cmd(void) { return (VkCommandBuffer)2; }
 static void wait_fence(uint64_t fence);
 void img_sub_free_(void *p) { abort(); }

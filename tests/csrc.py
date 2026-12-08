@@ -43,7 +43,7 @@ def unit(path):
     return re.sub(r'#include "(gfx_vk_exec_\w+\.inc)"[^\n]*\n', lambda m: (p.parent / m.group(1)).read_text(encoding='utf-8'), p.read_text(encoding='utf-8'))
 
 
-PACING_INCLUDE = '#include "dm_pacing.c"   /* the frame-pacing policy, compiled in the harness (csrc.pacing_files) */\n'
+PACING_INCLUDE = 'int dm_qcom_limit_real(void) { return 0; }\n#include "dm_pacing.c"   /* the frame-pacing policy, compiled in the harness (csrc.pacing_files) */\n'
 
 
 def pacing_files(folder):
