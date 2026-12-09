@@ -121,15 +121,32 @@ static _Atomic int g_set_overlay = 1, g_set_rumble = 1, g_set_fps;   // the game
 static _Atomic int g_set_touch;   // touch passthrough: every touch is the game's own touch screen and the gamepad is not drawn (the menu's Touch input row, settings.txt touch=)
 static _Atomic int g_set_opacity = 60;   // the gamepad's opacity, percent (OV_OPACITY_MIN..MAX: the menu's Opacity slider)
 static _Atomic int g_set_framegen;
-static _Atomic int g_display_rate = DM_MARIO_RATE ? 30 : 60;
-// The Mario guest reads this word once per movement call.
-_Atomic int dm_mario_ticks = 2;
-int dm_player_display_rate(void) { return DM_PLAYER_RATE ? atomic_load(&g_display_rate) : 0; }
+static _Atomic int g_display_rate, g_build_rate;
+_Atomic int dm_player_ticks = 1;
+int dm_player_display_rate(void) {
+    int def = atomic_load(&g_build_rate), saved = atomic_load(&g_display_rate);
+    return def && saved ? saved : def;
+}
 int dm_player_render_rate(void) {
     return dm_player_display_rate() / (atomic_load(&g_set_framegen) ? 2 : 1);
 }
 static void player_rate_sync(void) {
-    if (DM_MARIO_RATE) atomic_store(&dm_mario_ticks, 60 / dm_player_render_rate());
+#ifdef DM_TICK_BUILD
+    int render = dm_player_render_rate();
+    if (render) atomic_store(&dm_player_ticks, 60 / render);
+#endif
+}
+void dm_player_rate_select_build(const char *build) {
+#ifdef DM_PLAYER_RATE_ROWS
+    static const struct { const char *build; int rate; } rows[] = { DM_PLAYER_RATE_ROWS };
+    int rate = 0;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++)
+        if (!strcmp(build, rows[i].build)) { rate = rows[i].rate; break; }
+    atomic_store(&g_build_rate, rate);
+    player_rate_sync();
+#else
+    (void)build;
+#endif
 }
 static _Atomic int g_set_sr;   // Super resolution: the game's picture upscaled into a larger window by the present pass (gfx_vk_present.c sr_ready)
 static _Atomic int g_set_sharp;   // its Sharpness, percent by 25 (the menu's slider, settings.txt sharpness=)
@@ -217,7 +234,9 @@ static void settings_load(void) {
 static void settings_save(void) {
     char p[600], tmp[610]; snprintf(p, sizeof p, "%s/settings.txt", g_root); snprintf(tmp, sizeof tmp, "%s.new", p);
     FILE *f = fopen(tmp, "w"); if (!f) { LOG("[RED] cannot write %s", tmp); return; }
-    if (DM_PLAYER_RATE) fprintf(f, "display_rate=%d\n", dm_player_display_rate());
+    int rate = atomic_load(&g_display_rate);
+    if (!rate) rate = dm_player_display_rate();
+    if (rate) fprintf(f, "display_rate=%d\n", rate);
     fprintf(f, "framegen=%d\n", atomic_load(&g_set_framegen));
     fprintf(f, "overlay=%d\nrumble=%d\ndocked=%d\nfps=%d\nsr=%d\nsharpness=%d\nopacity=%d\ngrid=%d\nstick_zone=%d\n", atomic_load(&g_set_overlay), atomic_load(&g_set_rumble), dm_opmode() != 0,
             atomic_load(&g_set_fps), atomic_load(&g_set_sr), atomic_load(&g_set_sharp), atomic_load(&g_set_opacity), atomic_load(&g_set_grid), atomic_load(&g_set_zone));

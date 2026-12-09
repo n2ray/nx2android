@@ -1603,7 +1603,7 @@ static void present_game_frame(vkimg_t *im, const int crop[4], double period, ui
         cadence.real = cadence.generated = cadence.skipped = 0;
         cadence.retry_after = 0;
     }
-    atomic_store_explicit(&qcom_limit_real, !DM_PLAYER_RATE && !native_pacing && now >= cadence.retry_after, memory_order_relaxed);
+    atomic_store_explicit(&qcom_limit_real, !dm_player_display_rate() && !native_pacing && now >= cadence.retry_after, memory_order_relaxed);
     double interval = cadence.active ? fmax(period * .5, .5 / cadence.baseline) : period;
     // Display the estimated midpoint before the newer of its two real frames.
     if (cadence.active && g_swap) {

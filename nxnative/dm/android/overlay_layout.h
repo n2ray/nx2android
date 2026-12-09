@@ -323,6 +323,9 @@ int dm_menu_btn_available(void);
 static inline int ov_menu_item(int tab, int row) {
     if (row == OVM_PER_TAB + 1 && dm_menu_assignment_available()) return tab == 0 ? OVM_ASSIGN : -1;
     int item = row == 0 ? OVM_TAB : row == OVM_ROWS - 1 ? OVM_RESUME : row > 0 && row < OVM_ROWS - 1 ? OVM_TAB_ITEMS[tab & (OVM_TABS - 1)][row - 1] : -1;
+#if defined(__ANDROID__) && DM_PLAYER_RATE
+    if (item == OVM_TARGET_RATE && !dm_player_display_rate()) return -1;
+#endif
     if (item == OVM_AUTO_EXTERNAL && dm_auto_external() < 0) return -1;
     if (item == OVM_EXTERNAL_SIZE && !dm_menu_external_size_available()) return -1;
     if (item == OVM_AUDIO && !dm_menu_audio_available()) return -1;

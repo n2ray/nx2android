@@ -1947,7 +1947,7 @@ static uint64_t present_period(const win_t *o) {
         if (want < 2) atomic_store(&g_itv2_since, 0);
         else if (was < 2) atomic_store(&g_itv2_since, now_ns() | 1);   // | 1: the start is never 0
     }
-#if defined(__ANDROID__) && (DM_GAME_PROGRAM_ID == 0x010028600EBDA000ull || DM_GAME_PROGRAM_ID == 0x010057D006492000ull)
+#if defined(__ANDROID__)
     extern int dm_player_render_rate(void);
     int selected = dm_player_render_rate();
     if (selected) return 1000000000ull / selected;

@@ -37,3 +37,94 @@ app_pool	0xCD500000
 # ---- Shader split (shader_split.py) ----
 shader_groups	/ShaderData/=shader /EffectData/=effect /LayoutData/=layout /SystemData/=agl
 shader_note	Super Mario 3D World + Bowser's Fury shaders
+
+# Android display rate and movement hook for 1.2.2. The loader relocates the tick pointer before sealing text.
+android_player_rate	635fe25c7cb69847f41b49f19cd9aa89	30
+# main build, entry, cave, original instruction, pointer offset, previous stub length and FNV-1a hash
+android_tick_hook	635fe25c7cb69847f41b49f19cd9aa89	0x418930	0x9c4a90	0xf81e0ff3	168	132	0x9c3728989fa1b3d9
+# ldr x9, dm_mario_tick_pointer
+android_tick_bytes	49050058
+# ldar w9, [x9]
+android_tick_bytes	29fddf88
+# cmp w9, #1
+android_tick_bytes	3f050071
+# b.eq original_movement
+android_tick_bytes	a0040054
+# stp x19, x20, [sp, #-48]!
+android_tick_bytes	f353bda9
+# str x22, [sp, #32]
+android_tick_bytes	f61300f9
+# sub w22, w9, #1
+android_tick_bytes	36050051
+# stp x21, x30, [sp, #16]
+android_tick_bytes	f57b01a9
+# mov x19, x0
+android_tick_bytes	f30300aa
+# bl active_kit
+android_tick_bytes	15000094
+# mov x20, x0
+android_tick_bytes	f40300aa
+# mov x0, x19
+android_tick_bytes	e00313aa
+# bl original_movement
+android_tick_bytes	1c000094
+# mov x21, x0
+android_tick_bytes	f50300aa
+# cbz x20, done
+android_tick_bytes	740100b4
+# mov x0, x19
+android_tick_bytes	e00313aa
+# bl active_kit
+android_tick_bytes	0e000094
+# cmp x0, x20
+android_tick_bytes	1f0014eb
+# b.ne done
+android_tick_bytes	e1000054
+# bl . + (0x831fa0 - 0x9c4a90 - (. - dm_mario_stub))
+android_tick_bytes	31b5f997
+# mov x0, x19
+android_tick_bytes	e00313aa
+# bl original_movement
+android_tick_bytes	13000094
+# mov x21, x0
+android_tick_bytes	f50300aa
+# subs w22, w22, #1
+android_tick_bytes	d6060071
+# b.ne again
+android_tick_bytes	c1feff54
+# mov x0, x21
+android_tick_bytes	e00315aa
+# ldp x21, x30, [sp, #16]
+android_tick_bytes	f57b41a9
+# ldr x22, [sp, #32]
+android_tick_bytes	f61340f9
+# ldp x19, x20, [sp], #48
+android_tick_bytes	f353c3a8
+# ret
+android_tick_bytes	c0035fd6
+# ldr x0, [x0, #0x10]
+android_tick_bytes	000840f9
+# cbz x0, inactive
+android_tick_bytes	e00000b4
+# ldr x0, [x0, #0x78]
+android_tick_bytes	003c40f9
+# cbz x0, inactive
+android_tick_bytes	a00000b4
+# ldrb w9, [x0, #0x80]
+android_tick_bytes	09004239
+# cbz w9, inactive
+android_tick_bytes	69000034
+# ldr x0, [x0, #0x90]
+android_tick_bytes	004840f9
+# ret
+android_tick_bytes	c0035fd6
+# mov x0, xzr
+android_tick_bytes	e0031faa
+# ret
+android_tick_bytes	c0035fd6
+# str x19, [sp, #-32]!
+android_tick_bytes	f30f1ef8
+# b . + (0x418934 - 0x9c4a90 - (. - dm_mario_stub))
+android_tick_bytes	804fe917
+# .quad 0
+android_tick_bytes	0000000000000000

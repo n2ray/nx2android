@@ -58,3 +58,8 @@ shader_note	OCTOPATH TRAVELER shaders
 # Some shaders read texture buffers with 1D integer fetches the answer table has no type for (as DRAGON QUEST XI S, also Unreal 4.18): as 2D rows they read the
 # dummy view (red log lines "reads texture slot N as 2D rows ... a texture buffer is bound there"). Translated as texture buffers instead (dm/android/tools/shader_vk.py)
 android_fetch1d	buffer
+
+# Android selectable display rate: base, 1.0.3 update and 1.0.5 update.
+android_player_rate	0d8a6a8804a6654c47c62e9c577e6c04	60
+android_player_rate	d2d9a400f18d374980b0f8951e3b0db9	60
+android_player_rate	67dacc049ceee8585b1583336c565b43	60

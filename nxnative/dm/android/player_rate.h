@@ -1,9 +1,10 @@
 #pragma once
-#include "game_profile.h"
+#include "android_profile.h"
 
-#define DM_MARIO_RATE (DM_GAME_PROGRAM_ID == 0x010028600EBDA000ull)
-#define DM_OCTOPATH_RATE (DM_GAME_PROGRAM_ID == 0x010057D006492000ull)
-#define DM_PLAYER_RATE (DM_MARIO_RATE || DM_OCTOPATH_RATE)
+#ifdef DM_PLAYER_RATE_ROWS
+#define DM_PLAYER_RATE 1
+#endif
 
 int dm_player_display_rate(void);
 int dm_player_render_rate(void);
+void dm_player_rate_select_build(const char *build);
