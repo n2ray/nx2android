@@ -496,7 +496,7 @@ static vkimg_t *vk_tex_(const tex_t *t) {
     if (sparse) {
         im->pkg_used = g_tex_frame;
         uint64_t now = nvn_dirty_now(), gen = nvn_sparse_gen();
-        if (!im->packaged || ((now != im->pkg_seen || gen != im->pkg_vgen) && nvn_sparse_since(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size, im->pkg_vgen, im->pkg_stamp))) pkg_upload(im, t, f, 1);
+        if (!im->packaged || ((now != im->pkg_seen || gen != im->pkg_vgen) && nvn_sparse_since(t->pool, (uint64_t)(uintptr_t)t->mem, t->L.size, im->pkg_vgen, im->pkg_stamp))) pkg_upload(im, t, f, 1, NULL);
         im->pkg_seen = now;
         return im;
     }
