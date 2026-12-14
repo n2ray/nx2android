@@ -173,6 +173,11 @@ static Result mount_ex(const char *name, const char *dir, int ro, int txn) {
         strlcpy(g_mnt[g_nmnt].commit, g_mnt[k].commit, sizeof g_mnt[0].commit); strlcpy(g_mnt[g_nmnt].dir, g_mnt[k].dir, sizeof g_mnt[0].dir);
     } else if (txn) {
         char work[1100], neu[1100]; snprintf(work, sizeof work, "%s.work", dir); snprintf(neu, sizeof neu, "%s.new", dir);
+#ifdef __ANDROID__   // a kernel before 4.14 swaps with three plain renames (darwin_compat.c dm_swap_plain): what a power cut between them left is put right before the directories are used
+        if (dm_swap_recover(dir) > 0) LOG("[RED] save transaction: %s was missing after a swap that was cut: its last whole version %s.swp is put back", dir, dir);
+        dm_swap_recover(work);
+        { static int said; if (dm_swap_plain() && !said++) LOG("save transaction: this kernel swaps directories with three plain renames (renameat2's exchange is not used before 4.14; DM_FS_PLAIN_SWAP)"); }
+#endif
         mkdir(dir, 0755);
         const char *why = NULL;
         if (!access(work, F_OK) && rm_tree(work)) why = "cannot clear the work directory left over from last time";
@@ -644,7 +649,12 @@ static Result commit_mount_locked(int i, int *notify_error) {
     else rm_tree(neu);                                                  // the old version that was swapped out
     // Timing readouts (integer microseconds, no floating point): how long the clone + atomic swap took; how long in total from this transaction's first save write to the end of the commit (the game writing files + the commit; 0 = no save write in this transaction)
     static int n; if (r == RES_OK) { uint64_t tc2 = clock_gettime_nsec_np(CLOCK_MONOTONIC);
-        LOG("save commit #%d: %s swapped atomically into %s (%d save writes so far) (clone + swap %llu us, since this transaction's first write %llu us)", ++n, g_mnt[i].dir, g_mnt[i].commit, atomic_load(&g_save_writes),
+#ifdef __ANDROID__
+        const char *how = dm_swap_plain() ? "swapped with three plain renames" : "swapped atomically";
+#else
+        const char *how = "swapped atomically";
+#endif
+        LOG("save commit #%d: %s %s into %s (%d save writes so far) (clone + swap %llu us, since this transaction's first write %llu us)", ++n, g_mnt[i].dir, how, g_mnt[i].commit, atomic_load(&g_save_writes),
             (unsigned long long)((tc2 - tc1) / 1000), (unsigned long long)(tw0 ? (tc2 - tw0) / 1000 : 0)); atomic_fetch_add(&g_save_commits, 1);
     }
     return r;

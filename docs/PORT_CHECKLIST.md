@@ -6,7 +6,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 
 "Profile here": `nxnative/dm/games/<title ID>/` has the game's profile from nxnative. "Upstream profile": only seedds/nxnative has one, to read as a reference or starter, not to pull. "60 fps with X" is upstream's note: they run that update at 60 fps (30 on the Switch).
 
-**159 / 200 ported**
+**163 / 204 ported**
 
 - [x] 13 Sentinels: Aegis Rim (Asia) · `01008D7016438000`
 - [x] 13 Sentinels: Aegis Rim · `01003FC01670C000`
@@ -62,6 +62,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [x] Five Nights at Freddy's: Sister Location · `01003B200E440000`
 - [x] FM24 Touch · `01008B101B87A000`
 - [x] Football Manager 26 Touch · `0100D4A023450000`
+- [x] Freddy Fazbear's Pizzeria Simulator · `01009C000E442000`
 - [x] Graveyard Keeper · `0100B6800B5C8000`
 - [x] Graveyard Keeper 2 · `0100005027A18000`
 - [x] Hades II · `0100A00019DE0000`
@@ -141,6 +142,8 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [x] Piczle Cross: Rune Factory · `0100147020984000`
 - [x] Piczle Cross: Story of Seasons · `01003F201C5BA000`
 - [x] Piczle Lines 2: Into the Puzzleverse · `01008B1019442000`
+- [x] Piczle Lines DX · `01006960121A8001`
+- [x] Piczle Lines DX 500 More Puzzles! · `01006960121A8002`
 - [x] Piczle Puzzle and Watch Collection · `01001A30155B6000`
 - [ ] Pikmin 4 · `0100B7C00933A000` · upstream profile
 - [x] Pixel Puzzle Makeout League · `010000E00E612000`
@@ -193,6 +196,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [x] Tomodachi Life: Living the Dream · `010051F0207B2000`
 - [x] Toy Story 3 Complete Edition · `01001DC025BC4000` · Galaxy S23 Ultra; shaders in Octane zips, skinned characters need the USCALED vertex fetch fix
 - [x] Trials of Mana (Korean release) · `0100E2D00FE90000`
+- [x] Ultimate Custom Night · `010033500E444000`
 - [x] Ultra Kaiju Monster Rancher · `01008E0019388000` · AYN Odin 2 / Turnip; tested through the tutorials and battles
 - [x] UNDER NIGHT IN-BIRTH Exe:Late[cl-r] · `010038C00EC34000`
 - [x] UNDER NIGHT IN-BIRTH II Sys:Celes · `0100BD401D18A000`
