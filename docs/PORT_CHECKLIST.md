@@ -6,7 +6,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 
 "Profile here": `nxnative/dm/games/<title ID>/` has the game's profile from nxnative. "Upstream profile": only seedds/nxnative has one, to read as a reference or starter, not to pull. "60 fps with X" is upstream's note: they run that update at 60 fps (30 on the Switch).
 
-**163 / 204 ported**
+**167 / 208 ported**
 
 - [x] 13 Sentinels: Aegis Rim (Asia) · `01008D7016438000`
 - [x] 13 Sentinels: Aegis Rim · `01003FC01670C000`
@@ -20,7 +20,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [x] ASTRAL CHAIN · `01007300020FA000` · profile here · 30 fps (the game's own) with 1.0.1
 - [x] ASTRONEER · `0100E63013E60000`
 - [x] Atelier Ryza: Ever Darkness & the Secret Hideout DX · `0100199023B2E000`
-- [x] Atelier Ryza 2: Lost Legends & the Secret Fairy DX · `01004D5023B32000` · experimental
+- [x] Atelier Ryza 2: Lost Legends & the Secret Fairy DX · `01004D5023B32000` · playable
 - [ ] Bastion · `010038600B27E000` · upstream profile · iPhone only
 - [ ] Batman: Arkham Knight · `0100ACD0163D0000` · upstream profile
 - [ ] Bayonetta 2 · `01007960049A0000` · upstream profile
@@ -80,6 +80,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [x] Logic Pic · `0100ADE018E72000`
 - [x] Lonely Mountains: Downhill · `0100A0C00E0DE000` · Retroid Pocket 6 / PurpleVK; brief visual glitches
 - [x] Luigi's Mansion 3 · `0100DCA0064A6000` · profile here · 60 fps with 1.4.0
+- [x] Magical Girl Witch Trials · `01006C5027060000`
 - [ ] Mario + Rabbids Kingdom Battle · `010067300059A000` · upstream profile
 - [ ] Mario + Rabbids Sparks of Hope · `0100317013770000` · upstream profile
 - [ ] Mario Kart 8 Deluxe · `0100152000022000` · profile here · no Mii heads
@@ -90,6 +91,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [x] Metroid Dread · `010093801237C000`
 - [x] Monster Hunter Rise · `0100B04011742000`
 - [ ] Monster Train 2 · `010051701FB46000` · profile here · 60 fps with 1.1.1 · only the first Monster Train is on mobile
+- [x] Mortal Kombat 1 · `01006560184E6000` · experimental
 - [x] Mortal Kombat 11 · `0100F2200C984000`
 - [x] Moving Out · `0100C4C00E73E000`
 - [x] Moving Out 2 · `010065D018172000`
@@ -164,13 +166,14 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [ ] ROMANCE OF THE THREE KINGDOMS 8 REMAKE · `0100C2A01A730000` · profile here · controller only
 - [x] ROMANCE OF THE THREE KINGDOMS XIV with the Diplomacy and Strategy Expansion Pack (三國志14 with 威力加強版) · `0100CD4012DCA000` · 30 fps, as on the Switch
 - [x] Romancing SaGa 2: Revenge of the Seven · `010045301B86C000` · experimental · 30 fps
-- [x] Rune Factory 3 Special · `0100E000191B4000` · experimental · 60 fps, about 51% GPU on the Adreno 740
-- [x] Rune Factory 5 · `01002F7013224000` · experimental · 30 fps, as on the Switch
+- [x] Rune Factory 3 Special · `0100E000191B4000` · playable · 60 fps, about 51% GPU on the Adreno 740
+- [x] Rune Factory 5 · `01002F7013224000` · playable · 30 fps, as on the Switch
 - [ ] SHIN MEGAMI TENSEI V: Vengeance · `010069C01AB82000` · upstream profile · 60 fps with 1.0.3
 - [x] Silver Pines · `0100D5B026844000` · update 1.0.2; POCO X3 Pro / Turnip (community test); drops to about 15 fps in places
 - [x] South Park™: The Stick Of Truth™ · `010043600B6A6000` · needs a Vulkan 1.3 driver or imageless framebuffers with render pass 2 (Turnip packed on the Adreno 640)
 - [x] Squeakross: Home Squeak Home · `0100E1D01EB2E000`
 - [x] STAR OCEAN First Departure R · `0100EBF00E702000` · 60 fps on the Adreno 740
+- [x] Stacklands · `01008B701BEE8000`
 - [ ] SteamWorld Heist II · `010089C01E9CA000` · upstream profile
 - [ ] STEINS;GATE RE:BOOT · `01008BC024FDE000` · profile here
 - [x] Super Mario 3D World + Bowser's Fury · `010028600EBDA000`
@@ -200,6 +203,7 @@ Left out because they have an official Android release: Unpacking (ported here a
 - [x] Ultra Kaiju Monster Rancher · `01008E0019388000` · AYN Odin 2 / Turnip; tested through the tutorials and battles
 - [x] UNDER NIGHT IN-BIRTH Exe:Late[cl-r] · `010038C00EC34000`
 - [x] UNDER NIGHT IN-BIRTH II Sys:Celes · `0100BD401D18A000`
+- [x] Unicorn Overlord (Asia) · `010054B01AD92000`
 - [x] Unicorn Overlord · `010069401ADB8000` · boots; saving and a full battle not tested yet
 - [x] Untitled Goose Game · `010082400BCC6000`
 - [x] Village in the Shade · `0100254027E50000`
