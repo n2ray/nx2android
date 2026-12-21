@@ -99,6 +99,8 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
                 android.util.Log.i("nx2a-dual", "Android Auto: Turnip flags before native startup: " + flags);
             } catch (android.system.ErrnoException e) { android.util.Log.w("nx2a-dual", "cannot request car sysmem", e); }
         }
+        gpuDrivers = new GpuDrivers(this);
+        gpuDrivers.prepareStartup();
         super.onCreate(state);
         if (car) {
             carOwner = this;
@@ -214,6 +216,14 @@ public class ExternalActivity extends NativeActivity implements ExternalDisplay.
         if (owner.reconnect != null) owner.reconnect.setVisibility(visible ? View.GONE : View.VISIBLE);
     }
     static void releaseCarPad(View view) { if (view instanceof ExternalActivity.OriginalPad) ((OriginalPad)view).release(); }
+
+    private GpuDrivers gpuDrivers;
+    public void openGpuDriverMenu() { runOnUiThread(() -> gpuDrivers.show()); }
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == GpuDrivers.PICK && result == RESULT_OK && data != null && data.getData() != null)
+            gpuDrivers.importFrom(data.getData());
+    }
 
     public void openAudioMenu() { runOnUiThread(this::showAudioMenu); }
     public void openControllerAssignment() { runOnUiThread(this::showControllerAssignment); }

@@ -477,6 +477,7 @@ static const char *ovm_label(int it) {
     case OVM_MENU_BTN: return TR("Menu button", "菜单键");
     case OVM_AUDIO: return TR("Audio output", "音频输出");
     case OVM_ASSIGN: return TR("Controllers", "手柄分配");
+    case OVM_DRIVER: return TR("GPU driver", "图形驱动");
     case OVM_EXTERNAL_SIZE: return TR("External resolution", "外屏分辨率");
     case OVM_ZONE: return TR("Stick area", "摇杆区域");
     case OVM_DISPLAY: return TR("Display", "画面");
@@ -500,6 +501,7 @@ static const char *ovm_button(int it) {
     case OVM_EXPORT: return TR("Export", "导出");
     case OVM_IMPORT: return TR("Import", "导入");
     case OVM_ASSIGN: return TR("Assign", "分配");
+    case OVM_DRIVER:
     case OVM_EXTERNAL_SIZE:
     case OVM_AUDIO: return TR("Select", "选择");
     default: return NULL;
@@ -510,8 +512,8 @@ static const char *ovm_pad(int i) { return i ? TR("Label", "标签") : TR("Posit
 static const char *ovm_zone(int i) { return i ? TR("Half", "半屏") : TR("Circle", "圆圈"); }   // the sticks' touch area (dm_overlay_stick_zone); "Half screen" was the widest row, and the widest row sets every label's size (ov_menu_panel)
 static const char *ovm_display(int i) { return i == OV_STRETCH ? TR("Stretch", "拉伸") : i == OV_FILL ? TR("Fill", "填充") : TR("Fit", "适应"); }   // (overlay_layout.h ov_fit)
 static const char *ovm_menu_btn(int i) { return i ? TR("Auto-hide", "自动隐藏") : TR("Shown", "显示"); }   // the on-screen menu button in play (front_android.c dm_menu_btn_autohide)
-static const char *ovm_seg(int it, int i) { return it == OVM_TARGET_RATE ? (i ? "60" : "30") : it == OVM_DISPLAY ? ovm_display(i) : it == OVM_MODE ? ovm_mode(i) : it == OVM_PAD ? ovm_pad(i) : it == OVM_ZONE ? ovm_zone(i) : ovm_menu_btn(i); }   // a segmented row's names
-static int ovm_segs(int it) { return it == OVM_DISPLAY ? OV_DISPLAY_N : it == OVM_MODE || it == OVM_PAD || it == OVM_ZONE || it == OVM_MENU_BTN || it == OVM_TARGET_RATE ? 2 : 0; }   // its segments (0: not a segmented row)
+static const char *ovm_seg(int it, int i) { return it == OVM_TARGET_RATE ? (i == 0 ? TR("Auto", "自动") : i == 1 ? "30" : "60") : it == OVM_DISPLAY ? ovm_display(i) : it == OVM_MODE ? ovm_mode(i) : it == OVM_PAD ? ovm_pad(i) : it == OVM_ZONE ? ovm_zone(i) : ovm_menu_btn(i); }   // a segmented row's names
+static int ovm_segs(int it) { return it == OVM_TARGET_RATE ? 3 : it == OVM_DISPLAY ? OV_DISPLAY_N : it == OVM_MODE || it == OVM_PAD || it == OVM_ZONE || it == OVM_MENU_BTN ? 2 : 0; }   // its segments (0: not a segmented row)
 static float ovm_seg_w(int it, int is) { float w = 0; for (int k = 0; k < ovm_segs(it); k++) w = fmaxf(w, cv_text_w(ovm_seg(it, k), is)); return w; }   // the widest one's text
 static int ov_val_n(int it) { return it == OVM_POS ? FPSO_POS_N : it == OVM_COLOUR ? FPSO_COLOUR_N : it == OVM_OUTLINE ? FPSO_OUTLINE_N : it == OVM_SIZE ? FPSO_SIZE_N : 0; }   // the choice rows' values
 static const char *ov_val_name(int it, int v) {
@@ -590,7 +592,7 @@ static void ov_menu_panel(const ov_canvas *cv, int st, int position) {
         } else if (btn) {   // a button
             float bw = cv_text_w(btn, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.30f, bw, rh * 0.60f}; cv_button(target, b, btn, 0, 0);
         } else if (ovm_segs(it)) {   // segments, the current one filled: handheld (performance) | docked (resolution); by position | by label; circle | half screen; fit | fill | stretch; shown | auto-hide
-            int n = ovm_segs(it), cur = it == OVM_TARGET_RATE ? dm_player_display_rate() == 60 : it == OVM_DISPLAY ? dm_overlay_display() % OV_DISPLAY_N : it == OVM_MODE ? st >> 2 & 1 : it == OVM_PAD ? st >> 28 & 1 : it == OVM_ZONE ? dm_overlay_stick_zone() != 0 : dm_menu_btn_autohide() != 0;
+            int n = ovm_segs(it), cur = it == OVM_TARGET_RATE ? dm_player_rate_choice() / 30 : it == OVM_DISPLAY ? dm_overlay_display() % OV_DISPLAY_N : it == OVM_MODE ? st >> 2 & 1 : it == OVM_PAD ? st >> 28 & 1 : it == OVM_ZONE ? dm_overlay_stick_zone() != 0 : dm_menu_btn_autohide() != 0;
             float hh = rh * 0.46f, segw = ovm_seg_w(it, is) + sh, x0 = x1 - n * segw;
             cv_rrect(target, x0, cy - hh / 2, x1, cy + hh / 2, hh / 2, C_OFF);
             cv_rrect(target, x0 + cur * segw, cy - hh / 2, x0 + (cur + 1) * segw, cy + hh / 2, hh / 2, C_ACCENT);

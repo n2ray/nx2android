@@ -34,6 +34,7 @@ class MenuScroll(unittest.TestCase):
 static uint8_t *font;
 static int chinese;
 int dm_ui_zh(void) { return chinese; }
+int dm_player_rate_choice(void) { return 0; }
 int dm_player_display_rate(void) { return 60; }
 int dm_overlay_framegen(void) { return 0; }
 int dm_fps_opts(void) { return FPSO_DEFAULT; }

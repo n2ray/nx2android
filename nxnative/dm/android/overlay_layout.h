@@ -262,7 +262,7 @@ static inline int fpso_scale(int base, int size) { return size == FPSO_SMALL ? (
 // ---- the pause menu: a panel in the middle of the window: a row of tabs, the open tab's rows, and Resume. Everything is placed in a panel rectangle p
 // (x, y, width, height: the window's for touches, the raster's for drawing), so the touches and the drawing agree ----
 enum { OVM_OVERLAY, OVM_OPACITY, OVM_EDIT, OVM_RUMBLE, OVM_FPS, OVM_SR, OVM_SHARP, OVM_MODE, OVM_EXPORT, OVM_IMPORT, OVM_PAD, OVM_MENU_BTN, OVM_AUDIO, OVM_TOUCH,
-       OVM_ROW_FPS, OVM_ROW_SOC, OVM_ROW_BAT, OVM_ROW_DRV, OVM_ROW_GRAPH, OVM_POS, OVM_COLOUR, OVM_OUTLINE, OVM_SIZE, OVM_ZONE, OVM_EXTERNAL_SIZE, OVM_DISPLAY, OVM_AUTO_EXTERNAL, OVM_ASSIGN, OVM_RESUME, OVM_TAB, OVM_FRAMEGEN, OVM_TARGET_RATE, OVM_N };   // OVM_TAB: the tabs' row;
+       OVM_ROW_FPS, OVM_ROW_SOC, OVM_ROW_BAT, OVM_ROW_DRV, OVM_ROW_GRAPH, OVM_POS, OVM_COLOUR, OVM_OUTLINE, OVM_SIZE, OVM_ZONE, OVM_EXTERNAL_SIZE, OVM_DISPLAY, OVM_AUTO_EXTERNAL, OVM_ASSIGN, OVM_RESUME, OVM_TAB, OVM_FRAMEGEN, OVM_TARGET_RATE, OVM_DRIVER, OVM_N };   // OVM_TAB: the tabs' row;
             // OVM_ZONE: the sticks' touch area, their circles or half the screen each (dm_overlay_stick_zone);
             // OVM_ROW_*: the counter's rows on or off; OVM_POS .. OVM_SIZE: its corner, colour, outline and size, one value on with each press (fpso_step below);
             // OVM_EDIT: the layout editor; OVM_MODE: handheld (performance) or docked (resolution); OVM_EXPORT, OVM_IMPORT: the save manager (saves_android.c);
@@ -292,7 +292,13 @@ static const char *const OVM_TAB_NAMES_EN[OVM_TABS] = {"Gamepad", "Game", "Count
 static const char *const OVM_TAB_NAMES_ZH[OVM_TABS] = {"手柄", "游戏", "计数", "样式"};
 int dm_touch_passthrough(void);
 #define OVM_TAB_NAMES (dm_ui_zh() ? OVM_TAB_NAMES_ZH : OVM_TAB_NAMES_EN)
-#define OVM_ROWS (OVM_PER_TAB + 2 + !!dm_menu_assignment_available())   // logical row capacity: tabs, body actions, Resume
+#ifdef __ANDROID__
+int dm_driver_menu_available(void);
+#else
+static inline int dm_driver_menu_available(void) { return 0; }
+#endif
+#define OVM_EXTRA_ROW (dm_menu_assignment_available() || dm_driver_menu_available())
+#define OVM_ROWS (OVM_PER_TAB + 2 + OVM_EXTRA_ROW)   // logical row capacity: tabs, body actions, Resume
 #define OVM_VISIBLE 5              // fixed-size body viewport; extra items scroll instead of shrinking all text
 #define OVM_VIEW_ROWS (OVM_VISIBLE + 2)
 #define OVM_SCROLL_UNITS 1024      // fixed-point rows for continuous dragging, with no row snapping
@@ -321,7 +327,11 @@ int dm_auto_external(void);
 int dm_menu_audio_available(void);
 int dm_menu_btn_available(void);
 static inline int ov_menu_item(int tab, int row) {
-    if (row == OVM_PER_TAB + 1 && dm_menu_assignment_available()) return tab == 0 ? OVM_ASSIGN : -1;
+    if (row == OVM_PER_TAB + 1 && OVM_EXTRA_ROW) {
+        if (tab == 0 && dm_menu_assignment_available()) return OVM_ASSIGN;
+        if (tab == 1 && dm_driver_menu_available()) return OVM_DRIVER;
+        return -1;
+    }
     int item = row == 0 ? OVM_TAB : row == OVM_ROWS - 1 ? OVM_RESUME : row > 0 && row < OVM_ROWS - 1 ? OVM_TAB_ITEMS[tab & (OVM_TABS - 1)][row - 1] : -1;
 #if defined(__ANDROID__) && DM_PLAYER_RATE
     if (item == OVM_TARGET_RATE && !dm_player_display_rate()) return -1;

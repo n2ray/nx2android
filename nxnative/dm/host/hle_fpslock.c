@@ -145,6 +145,12 @@ void dm_fps_lock_tick(void) {
                   if (g_nimp) LOG("main: %d FPSLocker write(s) left out (%s 0)", g_nimp, src); return; }
         target = t; state = 0;
     }
+#ifdef __ANDROID__
+    // FPSLocker tables have 30/60 columns. Match the real frames when generation is enabled.
+    extern int dm_player_render_rate(void);
+    int render = dm_player_render_rate();
+    if (render) target = render <= 30 ? 30 : 60;
+#endif
     if (g_nimp) { imp_tick(base, target); return; }
     for (int r = 0; r < nrow; r++) {
         int k = rows[r]; uint64_t obj = (uint64_t)(uintptr_t)base;

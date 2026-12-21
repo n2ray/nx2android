@@ -65,6 +65,8 @@ static _Atomic int g_auto_external = -1;
 int dm_auto_external(void) { return atomic_load(&g_auto_external); }
 static jmethodID g_audio_menu_method;
 static jmethodID g_assignment_menu_method;
+static jmethodID g_driver_menu_method;
+int dm_driver_menu_available(void) { return g_driver_menu_method != NULL; }
 static jmethodID g_external_size_menu_method;
 int dm_menu_audio_available(void) { return g_audio_menu_method != NULL; }
 int dm_menu_assignment_available(void) { return g_assignment_menu_method != NULL; }
@@ -123,6 +125,7 @@ static _Atomic int g_set_opacity = 60;   // the gamepad's opacity, percent (OV_O
 static _Atomic int g_set_framegen;
 static _Atomic int g_display_rate, g_build_rate;
 _Atomic int dm_player_ticks = 1;
+int dm_player_rate_choice(void) { return atomic_load(&g_display_rate); }
 int dm_player_display_rate(void) {
     int def = atomic_load(&g_build_rate), saved = atomic_load(&g_display_rate);
     return def && saved ? saved : def;
@@ -204,7 +207,7 @@ static void settings_load(void) {
         else if (sscanf(line, "touch=%d", &v) == 1) { atomic_store(&g_set_touch, v != 0); seen_touch = 1; }
         else if (sscanf(line, "fps=%d", &v) == 1) atomic_store(&g_set_fps, v != 0);
         else if (fps_opt_parse(line)) {}
-        else if (sscanf(line, "display_rate=%d", &v) == 1 && (v == 30 || v == 60)) atomic_store(&g_display_rate, v);
+        else if (sscanf(line, "display_rate=%d", &v) == 1 && (v == 0 || v == 30 || v == 60)) atomic_store(&g_display_rate, v);
         else if (sscanf(line, "framegen=%d", &v) == 1) atomic_store(&g_set_framegen, v != 0);
         else if (sscanf(line, "sr=%d", &v) == 1) atomic_store(&g_set_sr, v != 0);
         else if (sscanf(line, "sharpness=%d", &v) == 1) atomic_store(&g_set_sharp, v < 0 ? 0 : v > 100 ? 100 : v / 25 * 25);
@@ -235,8 +238,7 @@ static void settings_save(void) {
     char p[600], tmp[610]; snprintf(p, sizeof p, "%s/settings.txt", g_root); snprintf(tmp, sizeof tmp, "%s.new", p);
     FILE *f = fopen(tmp, "w"); if (!f) { LOG("[RED] cannot write %s", tmp); return; }
     int rate = atomic_load(&g_display_rate);
-    if (!rate) rate = dm_player_display_rate();
-    if (rate) fprintf(f, "display_rate=%d\n", rate);
+    if (dm_player_display_rate() || rate) fprintf(f, "display_rate=%d\n", rate);
     fprintf(f, "framegen=%d\n", atomic_load(&g_set_framegen));
     fprintf(f, "overlay=%d\nrumble=%d\ndocked=%d\nfps=%d\nsr=%d\nsharpness=%d\nopacity=%d\ngrid=%d\nstick_zone=%d\n", atomic_load(&g_set_overlay), atomic_load(&g_set_rumble), dm_opmode() != 0,
             atomic_load(&g_set_fps), atomic_load(&g_set_sr), atomic_load(&g_set_sharp), atomic_load(&g_set_opacity), atomic_load(&g_set_grid), atomic_load(&g_set_zone));
@@ -1066,7 +1068,8 @@ static void menu_do(int item) {
     else if (item == OVM_FPS) { atomic_store(&g_set_fps, !atomic_load(&g_set_fps)); settings_save(); }
     else if (fps_opt_press(item)) settings_save();   // the counter's rows, corner, colour, outline and size
     else if (item == OVM_TARGET_RATE) {
-        atomic_store(&g_display_rate, dm_player_display_rate() == 30 ? 60 : 30);
+        int choice = atomic_load(&g_display_rate);
+        atomic_store(&g_display_rate, choice == 0 ? 30 : choice == 30 ? 60 : 0);
         player_rate_sync(); atomic_fetch_add(&g_fps_ver, 1); settings_save();
     }
     else if (item == OVM_FRAMEGEN) { atomic_store(&g_set_framegen, !atomic_load(&g_set_framegen)); player_rate_sync(); atomic_fetch_add(&g_fps_ver, 1); settings_save(); }
@@ -1085,6 +1088,7 @@ static void menu_do(int item) {
     else if (item == OVM_EXPORT) { if (atomic_load(&g_sv_st) == OVX_BUSY) return; save_export(); }
     else if (item == OVM_IMPORT) { dm_haptics_android_tap(); sp_open(); return; }
     else if (item == OVM_AUDIO) { menu_java(g_audio_menu_method, "audio output"); }
+    else if (item == OVM_DRIVER) { menu_java(g_driver_menu_method, "GPU driver"); }
     else if (item == OVM_EXTERNAL_SIZE) { menu_java(g_external_size_menu_method, "external resolution"); }
     else if (item == OVM_ASSIGN) { menu_java(g_assignment_menu_method, "controller assignment"); }
     else if (item == OVM_AUTO_EXTERNAL) { menu_java(g_toggle_external_method, "auto external display"); }
@@ -2035,6 +2039,8 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     if (activity_class) g_audio_menu_method = (*env)->GetMethodID(env, activity_class, "openAudioMenu", "()V");
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (activity_class) g_assignment_menu_method = (*env)->GetMethodID(env, activity_class, "openControllerAssignment", "()V");
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (activity_class) g_driver_menu_method = (*env)->GetMethodID(env, activity_class, "openGpuDriverMenu", "()V");
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (activity_class) g_external_size_menu_method = (*env)->GetMethodID(env, activity_class, "openExternalCanvasMenu", "()V");
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);

@@ -52,6 +52,16 @@ int main(void) {
 #ifdef DM_TICK_BUILD
     assert(atomic_load(&dm_player_ticks) == 2);
 #endif
+    atomic_store(&g_display_rate, 30);
+    atomic_store(&g_set_framegen, 0);
+    player_rate_sync();
+    assert(dm_player_render_rate() == (DEFAULT_RATE ? 30 : 0));
+#ifdef DM_TICK_BUILD
+    assert(atomic_load(&dm_player_ticks) == 2);
+#endif
+    atomic_store(&g_display_rate, 0);
+    player_rate_sync();
+    assert(dm_player_rate_choice() == 0 && dm_player_render_rate() == DEFAULT_RATE);
     dm_player_rate_select_build("unregistered");
     assert(dm_player_render_rate() == 0);
 }

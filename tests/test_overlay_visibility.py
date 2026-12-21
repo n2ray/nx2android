@@ -56,7 +56,7 @@ static void assignment_axes(int s, uint64_t b, const int32_t a[4]) { (void)s; (v
 static int assignment_device(int id) { (void)id; return 0; }
 static int assignment_attach(int id, const char *key) { (void)id; (void)key; return 0; }
 static void menu_java(void *method, const char *name) { (void)method; (void)name; }
-static void *g_toggle_external_method, *g_assignment_menu_method, *g_audio_menu_method, *g_external_size_menu_method;
+static void *g_toggle_external_method, *g_assignment_menu_method, *g_audio_menu_method, *g_external_size_menu_method, *g_driver_menu_method;
 static _Atomic int g_car_pad_w, g_car_pad_h;
 #include "stick_axis.h"
 static _Atomic int g_set_overlay, g_overlay, g_pads, g_edit, g_menu_btn = 1, g_set_menu_autohide;
@@ -67,7 +67,6 @@ static int g_menu_reveal_ptr = -1;
 static _Atomic int g_cust[2][2][OV_N][4];
 static _Atomic int g_set_rumble, g_set_fps, g_set_sr, g_set_labels, g_menu_tab, g_sv_st, g_set_zone, g_set_touch, g_set_display, g_fps_ver, g_stick_at[2][2], g_menu;
 static _Atomic int g_set_framegen, g_display_rate;
-static int dm_player_display_rate(void) { return atomic_load(&g_display_rate); }
 static void player_rate_sync(void) {}
 static int layout, saves;
 int dm_menu_assignment_available(void) { return 0; }
