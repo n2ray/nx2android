@@ -94,6 +94,7 @@ typedef struct vksub vksub_t;
 VkCommandBuffer vk_cmd(void);          // the current submission's main command buffer (recording)
 int vk_readback_ranges(void);
 void vk_readback_unknown(void);   // force full cached-pool merge for this submission
+uint64_t nvn_index_extent(uint64_t addr, const void *pool);
 const void *nvn_sparse_address_pool(uint64_t addr, uint64_t len);   // sparse virtual pool containing a guest address range, or NULL
 uint64_t nvn_sparse_gen(void);   // mapping generation shared by the sparse pools (a remap changes it)
 int nvn_sparse_address_translate(uint64_t addr, uint64_t len, uint64_t *physical);   // a contiguous mapped guest range → its physical pool address
@@ -166,6 +167,7 @@ struct vkimg {
     int fb_no_twin;                   // making its twin failed: sampled in place from then on, not an image and memory tried again at every such draw
 };
 vkimg_t *vk_img_twin(const vkimg_t *im);                         // a new image made as im was (format list, usage, size), not filled; NULL on failure
+vkimg_t *vk_bc_copy_target(const tex_t *t, uint32_t level);
 vkimg_t *vk_tex(const tex_t *t);                                 // the image of a texture object (created, uploaded or refreshed as needed)
 void vk_lrz_forget(vkimg_t *im);                                 // an image is being dropped: the pass code forgets it (gfx_vk_exec.c)
 int vk_window_bottom_up(void);                                   // the game draws in lower-left origin mode: its window image is stored bottom-up (gfx_vk_exec.c)

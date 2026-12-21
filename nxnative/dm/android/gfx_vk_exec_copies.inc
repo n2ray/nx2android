@@ -301,7 +301,49 @@ static void t2t_lin_back(VkCommandBuffer cb, vkimg_t *d, const tex_t *t, const v
     void vk_gpu_wrote(uint64_t a, uint64_t n); vk_gpu_wrote(start, len); vk_readback_unknown();
     static int n; if (n++ < 4) VKLOG("texture copy into a linear %ux%u texture (nvn format %#x, stride %zu): region %dx%d copied back to its storage %p (DM_VK_LIN_COPY_BACK)", d->w, d->h, t->d.format, stride, c->dr.width, c->dr.height, (void *)t->mem);
 }
+static int bc_copy_extent(uint32_t dim, uint32_t level, int blocks) {
+    if (!dim || level >= 32 || blocks <= 0) return 0;
+    uint32_t pixels = dim >> level; if (!pixels) pixels = 1;
+    return (pixels - 1) / 4 + 1 == (uint32_t)blocks ? (int)pixels : 0;
+}
+// Unbackable block views: copy complete mip slices through tightly packed raw blocks, including the 2x2 and 1x1 tails.
+static int copy_bc_chain(const p_copy_t2t *c) {
+    const tex_t *t = c->dst;
+    if (!t || !t->pool || !t->serial || !t->d.levels || t->d.levels > 32 ||
+        (t->d.target != NVN_TEXTURE_TARGET_2D && t->d.target != NVN_TEXTURE_TARGET_2D_ARRAY) ||
+        ((t->d.width | t->d.height) >> (t->d.levels - 1))) return 0;
+    const vkfmt_t *f = vk_fmt(t->d.format);
+    if (!f || f->compressed || f->dec || !f->is_int || (f->bpb != 8 && f->bpb != 16)) return 0;
+    uint32_t dl = c->has_dv && c->dv.set_levels ? c->dv.base_level : 0;
+    if (!c->src || dl >= t->d.levels || c->flags & ~2u || t->d.samples > 1 ||
+        t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET) ||
+        c->src->d.format != t->d.format || c->sr.width != c->dr.width || c->sr.height != c->dr.height ||
+        c->dr.xoffset || c->dr.yoffset || c->sr.xoffset < 0 || c->sr.yoffset < 0 || c->sr.zoffset < 0 || c->dr.zoffset < 0 ||
+        c->sr.depth != c->dr.depth || c->sr.depth < 0) return 0;
+    vk_end_pass_land();
+    vkimg_t *s = vk_tex(c->src), *p = vk_bc_copy_target(t, dl);
+    if (!s || !p || s == p || s->samples > 1 || s->fmt != f->vk ||
+        (s->target != NVN_TEXTURE_TARGET_2D && s->target != NVN_TEXTURE_TARGET_2D_ARRAY)) return 0;
+    int w = bc_copy_extent(p->w, dl, c->dr.width), h = bc_copy_extent(p->h, dl, c->dr.height);
+    uint32_t sl = c->has_sv && c->sv.set_levels ? c->sv.base_level : 0;
+    uint64_t sy = (uint64_t)(c->has_sv && c->sv.set_layers ? c->sv.min_layer : 0) + c->sr.zoffset;
+    uint64_t dy = (uint64_t)(c->has_dv && c->dv.set_layers ? c->dv.min_layer : 0) + c->dr.zoffset;
+    uint32_t count = c->sr.depth ? c->sr.depth : 1;
+    if (!w || !h || sl >= s->levels || sl >= 32 || sy + count > s->layers || dy + count > p->layers ||
+        (uint64_t)c->sr.xoffset + c->sr.width > (s->w >> sl ? s->w >> sl : 1) ||
+        (uint64_t)c->sr.yoffset + c->sr.height > (s->h >> sl ? s->h >> sl : 1)) return 0;
+    VkBuffer buf; VkDeviceSize off, bytes = (VkDeviceSize)c->sr.width * c->sr.height * f->bpb;
+    if (bytes > (64ull << 20) / count || !vk_scratch(bytes * count, 16, &buf, &off)) return 0;
+    VkBufferImageCopy rd = {off,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,sl,(uint32_t)sy,count},
+        {c->sr.xoffset,c->sr.yoffset,0},{(uint32_t)c->sr.width,(uint32_t)c->sr.height,1}};
+    VkBufferImageCopy wr = {off,0,0,{VK_IMAGE_ASPECT_COLOR_BIT,dl,(uint32_t)dy,count},{0,0,0},{(uint32_t)w,(uint32_t)h,1}};
+    VkCommandBuffer cb = vk_cmd(); vk_tex_prepare(cb, s); vk_tex_prepare(cb, p); vk_img_barrier_all(cb);
+    vkCmdCopyImageToBuffer(cb, s->img, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &rd); vk_img_barrier_all(cb);
+    vkCmdCopyBufferToImage(cb, buf, p->img, VK_IMAGE_LAYOUT_GENERAL, 1, &wr); vk_img_barrier_all(cb);
+    p->gpu_w = 1; return 1;
+}
 static void copy_t2t(const p_copy_t2t *c) {
+    if (copy_bc_chain(c)) return;
     vkimg_t *s, *d;
     if (g_defer_clear && S.pass_open == 2 && P_cleared) {
         s = vk_tex(c->src); d = vk_tex(c->dst);
@@ -356,6 +398,7 @@ static void copy_t2t(const p_copy_t2t *c) {
         VkImageAspectFlags both = (as ? (s->aspect & as) : s->aspect) & (ad ? (d->aspect & ad) : d->aspect);
         if (both) ss.aspectMask = ds.aspectMask = both;
     }
+    if (ss.mipLevel >= s->levels || ds.mipLevel >= d->levels || ss.mipLevel >= 32 || ds.mipLevel >= 32) { VKRED_ONCE(72, "texture copy mip outside its images: skipped"); return; }
     // Vulkan refuses (vkEndCommandBuffer fails for the whole submission) a region outside either image or a blit the format cannot do: regions are clipped
     // to both images' levels, a copy with nothing left is skipped
     int32_t sw = (int32_t)(s->w >> ss.mipLevel ? s->w >> ss.mipLevel : 1), sh = (int32_t)(s->h >> ss.mipLevel ? s->h >> ss.mipLevel : 1);
@@ -367,7 +410,7 @@ static void copy_t2t(const p_copy_t2t *c) {
     int mir = (int)(k.flags & (CF_MIRROR_X | CF_MIRROR_Y));
     if (k.flags & ~(DM_COPY_RESOLVE | 1u | 2u | CF_MIRROR_X | CF_MIRROR_Y)) VKRED_ONCE(77, "texture copy flags %#x: mirror Z (or an unknown bit) not done", k.flags & ~DM_COPY_RESOLVE);
     if (k.sr.height <= 0) k.sr.height = 1; if (k.dr.height <= 0) k.dr.height = 1;
-    if (ss.mipLevel >= s->levels || ds.mipLevel >= d->levels || k.sr.xoffset < 0 || k.sr.yoffset < 0 || k.dr.xoffset < 0 || k.dr.yoffset < 0 || k.sr.xoffset >= sw || k.sr.yoffset >= sh || k.dr.xoffset >= dw || k.dr.yoffset >= dh) {
+    if (k.sr.xoffset < 0 || k.sr.yoffset < 0 || k.dr.xoffset < 0 || k.dr.yoffset < 0 || k.sr.xoffset >= sw || k.sr.yoffset >= sh || k.dr.xoffset >= dw || k.dr.yoffset >= dh) {
         VKRED_ONCE(72, "texture copy outside its images (src %dx%d @%d,%d of %dx%d level %u, dst %dx%d @%d,%d of %dx%d level %u): skipped", c->sr.width, c->sr.height, c->sr.xoffset, c->sr.yoffset, sw, sh, ss.mipLevel,
                    c->dr.width, c->dr.height, c->dr.xoffset, c->dr.yoffset, dw, dh, ds.mipLevel); vk_img_barrier_all(cb); return; }
     int same = k.sr.width == k.dr.width && k.sr.height == k.dr.height;

@@ -183,7 +183,13 @@ static void vbuf_bound(VkCommandBuffer cb, uint32_t first, uint32_t nvert, uint3
 // made. Drawn regardless, the records past it (stale, written for other meshes) put wrong geometry on the screen, at the camera angles where the count was low (MH Rise, big flat polygons and
 // streaks). The whole group is one draw with a count at its first record, the rest are skipped: 1 skip this record, 0 draw it as the group (*cb, *co: the count) or, without the feature, alone
 static int mdi_log_now(void) { static int64_t f = -2; if (f == -2) { const char *e = getenv("DM_VK_MDI_LOG"); f = e ? atoll(e) : -1; } return f >= 0 && (int64_t)g_tex_frame >= f && (int64_t)g_tex_frame < f + 2; }
+// No trailing padding is consumed after the final indirect record.
+static uint64_t mdi_bytes(int max, int stride, int rec) {
+    return max > 1 && stride >= rec ? (uint64_t)(max - 1) * stride + rec : (uint64_t)rec;
+}
 static int mdi_group(uint64_t cnt, uint64_t ind, int i, int max, int stride, int rec, VkBuffer *cb, VkDeviceSize *co) {
+    if (ind && (vk_ubd_overlaps(ind, cnt && !i ? mdi_bytes(max, stride, rec) : (uint64_t)rec) ||
+        (cnt && !i && vk_ubd_overlaps(cnt, 4)))) vk_end_pass_land();
     if (!cnt) return 0;
     static int on = -1; if (on < 0) { const char *e = getenv("DM_VK_MDI"); on = e ? atoi(e) : 1; }   // 0: every record drawn, whatever the count
     static int64_t logf = -2; if (logf == -2) { const char *e = getenv("DM_VK_MDI_LOG"); logf = e ? atoll(e) : -1; }
@@ -611,7 +617,7 @@ static void draw(const p_draw *d) {
     if (d->ind && prim == 7 && !g_tf_on) quad_indirect(d->ind, mcb ? d->mdi_max : 1, mcb ? d->mdi_stride : 16, &qib, &qio);
     VkBuffer xind = VK_NULL_HANDLE; VkDeviceSize xindo = 0;
     if (g_cross_bridge && d->ind && !qib && !nvn_sparse_address_pool(d->ind, 1)) {
-        uint64_t ind_bytes = mcb ? (uint64_t)d->mdi_stride * (uint64_t)d->mdi_max : 16;
+        uint64_t ind_bytes = mcb ? mdi_bytes(d->mdi_max, d->mdi_stride, 16) : 16;
         vkpool_t *ip = vk_pool_of(d->ind, 1);
         if (ip && ip->hi < ip->end && ind_bytes > ip->hi - d->ind) vk_cross_buf(d->ind, ind_bytes, &xind, &xindo);
     }
@@ -639,7 +645,7 @@ static void draw(const p_draw *d) {
             return;
         }
         if (xind) { b = xind; o = xindo; }
-        else if (!vk_buf_at(d->ind, mcb ? (uint64_t)d->mdi_stride * (uint64_t)d->mdi_max : 16, &b, &o)) { VKRED_ONCE(53, "indirect draw arguments outside the memory pools"); return; }
+        else if (!vk_buf_at(d->ind, mcb ? mdi_bytes(d->mdi_max, d->mdi_stride, 16) : 16, &b, &o)) { VKRED_ONCE(53, "indirect draw arguments outside the memory pools"); return; }
         if (!(dbg_draw() & 1) && g_ok) { if (mcb) vkCmdDrawIndirectCount(cb, b, o, mcb, mco, (uint32_t)d->mdi_max, (uint32_t)d->mdi_stride); else vkCmdDrawIndirect(cb, b, o, 1, 16); }
         return;
     }
@@ -697,12 +703,32 @@ static void draw_idx(const p_draw_idx *d) {
     VkBuffer mcb = VK_NULL_HANDLE; VkDeviceSize mco = 0; if (mdi_group(d->mdi_cnt, d->ind, d->mdi_i, d->mdi_max, d->mdi_stride, 20, &mcb, &mco)) return;
     int prim = d->prim;
     VkBuffer xib = VK_NULL_HANDLE, xind = VK_NULL_HANDLE; VkDeviceSize xio = 0, xindo = 0;
+    uint64_t extent = index_bytes, index_addr = d->ibuf;
+    const void *sparse_ib = d->ind ? nvn_sparse_address_pool(d->ibuf, 1) : NULL;
+    if (sparse_ib) {
+        extent = nvn_index_extent(d->ibuf, sparse_ib);
+        if (!extent || !nvn_sparse_address_translate(d->ibuf, extent, &index_addr)) {
+            VKRED_ONCE(98, "unbounded or fragmented sparse indirect index buffer: skipped"); return;
+        }
+    }
+    vkpool_t *ip_ind = d->ind ? vk_pool_of(index_addr, 1) : NULL;
+    if (ip_ind && !sparse_ib) {
+        extent = g_cross_bridge && ip_ind->hi < ip_ind->end ? nvn_index_extent(index_addr, NULL) : 0;
+        if (!extent || extent > ip_ind->end - index_addr) extent = ip_ind->hi - index_addr;
+    }
+    if (extent && extent <= UINT64_MAX - d->ibuf && (vk_ubd_overlaps(d->ibuf, extent) ||
+        (sparse_ib && vk_ubd_overlaps(index_addr, extent)))) vk_end_pass_land();
+    if (ip_ind && extent > ip_ind->hi - index_addr) {
+        if (!g_cross_bridge || extent > ip_ind->end - index_addr || !vk_cross_buf(index_addr, extent, &xib, &xio)) {
+            VKRED_ONCE(98, "cannot bridge indirect index buffer: skipped"); return;
+        }
+    } else if (sparse_ib && !vk_buf_at(index_addr, extent, &xib, &xio)) return;
     if (g_cross_bridge && !d->ind && d->count > 0 && prim != 7 && !nvn_sparse_address_pool(d->ibuf, 1)) {
         vkpool_t *ip = vk_pool_of(d->ibuf, 1);
         if (ip && ip->hi < ip->end && index_bytes > ip->hi - d->ibuf) vk_cross_buf(d->ibuf, index_bytes, &xib, &xio);
     }
     if (g_cross_bridge && d->ind && !nvn_sparse_address_pool(d->ind, 1)) {
-        uint64_t ind_bytes = mcb ? (uint64_t)d->mdi_stride * (uint64_t)d->mdi_max : 20;
+        uint64_t ind_bytes = mcb ? mdi_bytes(d->mdi_max, d->mdi_stride, 20) : 20;
         vkpool_t *ip = vk_pool_of(d->ind, 1);
         if (ip && ip->hi < ip->end && ind_bytes > ip->hi - d->ind) vk_cross_buf(d->ind, ind_bytes, &xind, &xindo);
     }
@@ -726,7 +752,6 @@ static void draw_idx(const p_draw_idx *d) {
     if (g_var_now == 11) g_ok = 0;
     VkIndexType it = d->itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     VkBuffer ib; VkDeviceSize io;
-    if (d->ind && nvn_sparse_address_pool(d->ibuf, 1)) { VKRED_ONCE(98, "indexed indirect draw with a sparse index buffer has no bounded index extent: skipped"); return; }
     if (xib) { ib = xib; io = xio; }
     else if (!vk_buf_at(d->ibuf, index_lookup, &ib, &io)) { VKRED_ONCE(56, "index buffer outside the memory pools"); return; }
     else if (!d->ind) { vkpool_t *ip = vk_pool_of(d->ibuf, 1); if (ip && d->ibuf + index_bytes > ip->hi && ip->hi < ip->end) vk_cross(3, d->ibuf, index_bytes, ip); }
@@ -754,7 +779,7 @@ static void draw_idx(const p_draw_idx *d) {
         VKLOG("unusual indexed draw: itype %d count %u instances %u indirect %#llx prim %d base vertex %d", d->itype, (unsigned)d->count, inst, (unsigned long long)d->ind, d->prim, d->base_vertex); } }
     if (d->ind) { VkBuffer b; VkDeviceSize o; bc_index(cb, ib, io, it);
         if (xind) { b = xind; o = xindo; }
-        else if (!vk_buf_at(d->ind, mcb ? (uint64_t)d->mdi_stride * (uint64_t)d->mdi_max : 20, &b, &o)) { VKRED_ONCE(97, "indexed indirect draw arguments outside the memory pools"); return; }
+        else if (!vk_buf_at(d->ind, mcb ? mdi_bytes(d->mdi_max, d->mdi_stride, 20) : 20, &b, &o)) { VKRED_ONCE(97, "indexed indirect draw arguments outside the memory pools"); return; }
         if (!(dbg_draw() & 1) && g_ok) { if (mcb) vkCmdDrawIndexedIndirectCount(cb, b, o, mcb, mco, (uint32_t)d->mdi_max, (uint32_t)d->mdi_stride); else vkCmdDrawIndexedIndirect(cb, b, o, 1, 20); } return; }
     if (prim == 7) { uint32_t nq = index_count / 4; if (!nq) return;
         uint64_t raw_n = (uint64_t)nq * 4 * isz; if (raw_n > SIZE_MAX) { VKRED_ONCE(100, "indexed quad draw of %u quads exceeds the host address range: skipped", nq); return; }

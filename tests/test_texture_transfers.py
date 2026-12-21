@@ -76,3 +76,6 @@ class TextureTransfers(unittest.TestCase):
 
     def test_depth_stencil_copies_retain_logical_aspects(self):
         self.check_case('depth_stencil')
+
+    def test_compressed_array_tail(self):
+        self.check_case("bc_tail")

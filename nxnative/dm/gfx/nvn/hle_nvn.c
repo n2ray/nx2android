@@ -225,11 +225,62 @@ NVN(nvnMemoryPoolInitialize, NVNboolean, NVNmemoryPool *p, const NVNmemoryPoolBu
 }
 static void fl_add(const uint8_t *a, uint64_t n); static void fl_drop(const uint8_t *a, uint64_t n);   // flushed ranges, see nvn_flushed
 static void ft_drop(const uint8_t *a, uint64_t n);   // first-touch textures over a pool that goes, see ft_add
+#ifdef __ANDROID__
+// Indirect firstIndex is GPU data. Bound it by the live NVNbuffer, never by a CPU read of the arguments.
+typedef struct { const void *obj, *pool; uint64_t lo, hi; } index_range;
+static pthread_mutex_t index_mu = PTHREAD_MUTEX_INITIALIZER;
+static index_range *index_ranges;
+static size_t index_count_live, index_capacity;
+static uint64_t index_generation = 1;
+static void index_drop(const void *obj, const void *pool) {
+    pthread_mutex_lock(&index_mu);
+    size_t before = index_count_live;
+    for (size_t i = before; i-- > 0;) {
+        index_range r = index_ranges[i];
+        if (obj ? r.obj == obj : r.pool == pool) { index_ranges[i] = index_ranges[--index_count_live]; if (obj) break; }
+    }
+    if (before != index_count_live) __atomic_add_fetch(&index_generation, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&index_mu);
+}
+static void index_add(const void *obj, const void *pool, uint64_t lo, uint64_t n) {
+    if (!n || n > UINT64_MAX - lo) return;
+    pthread_mutex_lock(&index_mu);
+    if (index_count_live == index_capacity) {
+        size_t cap = index_capacity ? index_capacity * 2 : 128;
+        index_range *p = cap > index_capacity && cap <= SIZE_MAX / sizeof *p ? realloc(index_ranges, cap * sizeof *p) : NULL;
+        if (!p) { pthread_mutex_unlock(&index_mu); return; }
+        index_ranges = p; index_capacity = cap;
+    }
+    index_ranges[index_count_live++] = (index_range){obj, pool, lo, lo + n};
+    __atomic_add_fetch(&index_generation, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&index_mu);
+}
+uint64_t nvn_index_extent(uint64_t addr, const void *pool) {
+    // Repeated indirect draws reuse the same address. Cache misses too, until a lifetime changes.
+    typedef struct { uint64_t gen, addr, len; const void *pool; } entry;
+    static __thread entry cache[64];
+    entry *hit = &cache[((addr >> 4) ^ (addr >> 12) ^ (addr >> 20)) & 63];
+    uint64_t gen = __atomic_load_n(&index_generation, __ATOMIC_ACQUIRE);
+    if (hit->gen == gen && hit->addr == addr && hit->pool == pool) return hit->len;
+    uint64_t n = 0;
+    pthread_mutex_lock(&index_mu);
+    for (size_t i = 0; i < index_count_live; i++) {
+        index_range r = index_ranges[i];
+        if ((!pool || pool == r.pool) && r.lo <= addr && addr < r.hi && r.hi - addr > n) n = r.hi - addr;
+    }
+    *hit = (entry){__atomic_load_n(&index_generation, __ATOMIC_RELAXED), addr, n, pool};
+    pthread_mutex_unlock(&index_mu);
+    return n;
+}
+#endif
 // Under asynchronous replay the submissions queued before it are replayed first: they may still read the pool (Unicorn Overlord's skipped scenes freed theirs
 // right after submitting, and the replay then found its index buffers outside every pool and the command memory overwritten: a black screen, the sound going on)
 NVN(nvnMemoryPoolFinalize, void, NVNmemoryPool *p) { nvn_drain(); if (((pool_t *)p)->flags & 0x200 && ((pool_t *)p)->vp) vpool_release((pool_t *)p);
     if (((pool_t *)p)->mem && !(((pool_t *)p)->flags & 0x200)) {   // A virtual pool's storage is borrowed from a physical pool; do not unregister it
  nvn_dirty_remove_range(((pool_t *)p)->mem); replay_lock(); mtl_pool_del(((pool_t *)p)->mem); replay_unlock(); fl_drop(((pool_t *)p)->mem, ((pool_t *)p)->size); ft_drop(((pool_t *)p)->mem, ((pool_t *)p)->size); }
+#ifdef __ANDROID__
+    index_drop(NULL, p);
+#endif
     replay_lock(); mtl_alias_drop_pool(p); replay_unlock(); ((pool_t *)p)->magic = 0; }
 static void ft_flush(const uint8_t *a, uint64_t n);
 NVN(nvnMemoryPoolFlushMappedRange, void, const NVNmemoryPool *p, ptrdiff_t off, size_t n) {   // see ft_add and nvn_flushed
@@ -2359,7 +2410,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
 
 // Buffer object = pool + offset + size; the GPU address and the CPU mapping are both the pool's host pointer + offset (same convention as MemoryPoolGetBufferAddress)
 typedef struct { NVNdevice *dev; const pool_t *pool; int64_t off; uint64_t size; } buf_builder_t;   FITS(buf_builder_t, NVNbufferBuilder);
-typedef struct { uint32_t magic; const pool_t *pool; int64_t off; uint64_t size; } buf_t;             FITS(buf_t, NVNbuffer);
+typedef struct { uint32_t magic, tracked; const pool_t *pool; int64_t off; uint64_t size; } buf_t;             FITS(buf_t, NVNbuffer);
 #define BB(b) ((buf_builder_t *)(b))
 #define BF(b) ((const buf_t *)(b))
 NVN(nvnBufferBuilderSetDefaults, void, NVNbufferBuilder *b) { NVNdevice *d = BB(b)->dev; memset(b, 0, sizeof(buf_builder_t)); BB(b)->dev = d; }
@@ -2369,11 +2420,23 @@ NVN(nvnBufferInitialize, NVNboolean, NVNbuffer *buf, const NVNbufferBuilder *b) 
     const buf_builder_t *bb = (const buf_builder_t *)b;
     if (!bb->pool || !bb->pool->mem) { LOG("[RED] BufferInitialize: pool has no storage (pool %p flags %#x offset %#llx size %#llx)", (const void *)bb->pool, bb->pool ? bb->pool->flags : 0, (unsigned long long)bb->off, (unsigned long long)bb->size); return 0; }
     if ((uint64_t)bb->off + bb->size > bb->pool->size) LOG("[RED] BufferInitialize: past the end of the pool (offset %#llx size %#llx pool %#llx)", (unsigned long long)bb->off, (unsigned long long)bb->size, (unsigned long long)bb->pool->size);
-    *(buf_t *)buf = (buf_t){MAGIC('B', 'U', 'F', 0), bb->pool, bb->off, bb->size};
+    *(buf_t *)buf = (buf_t){MAGIC('B', 'U', 'F', 0), 0, bb->pool, bb->off, bb->size};
+#ifdef __ANDROID__
+    if (((bb->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) || bb->pool->size >= (256ull << 20)) &&
+        (uint64_t)bb->off < bb->pool->size && (uint64_t)bb->off <= UINTPTR_MAX - (uintptr_t)bb->pool->mem && bb->size <= bb->pool->size - bb->off) {
+        ((buf_t *)buf)->tracked = 1;
+        index_add(buf, bb->pool, (uintptr_t)bb->pool->mem + bb->off, bb->size);
+    }
+#endif
     OLOG("BufferInitialize %p pool=%p off=%#llx size=%#llx", (void *)buf, (const void *)bb->pool, (unsigned long long)bb->off, (unsigned long long)bb->size);
     return 1;
 }
-NVN(nvnBufferFinalize, void, NVNbuffer *buf) { ((buf_t *)buf)->magic = 0; }
+NVN(nvnBufferFinalize, void, NVNbuffer *buf) {
+#ifdef __ANDROID__
+    if (((buf_t *)buf)->tracked) index_drop(buf, NULL);
+#endif
+    ((buf_t *)buf)->magic = 0;
+}
 NVN(nvnBufferSetDebugLabel, void, NVNbuffer *buf, const char *s) { (void)buf; (void)s; }
 NVN(nvnBufferGetAddress, NVNbufferAddress, const NVNbuffer *buf) { return (NVNbufferAddress)(BF(buf)->pool->mem + BF(buf)->off); }
 NVN(nvnBufferMap, void *, const NVNbuffer *buf) { return BF(buf)->pool->mem + BF(buf)->off; }

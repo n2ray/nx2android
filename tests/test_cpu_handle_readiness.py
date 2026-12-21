@@ -41,7 +41,7 @@ static uint64_t g_fence,done;static int waits,cuts,resumes;
 typedef struct {uint64_t lo,hi;} ubd_t;
 static ubd_t g_ubd[512];static int g_nubd;
 static void sub_gpu_wrote(uint64_t a,uint64_t n){}
-void vk_cross_invalidate(uint64_t a,uint64_t n){(void)a;(void)n;}
+static int invalidations; void vk_cross_invalidate(uint64_t a,uint64_t n){(void)a;(void)n;invalidations++;}
 static int sparse_mode,sparse_fragmented;
 const void *nvn_sparse_address_pool(uint64_t a,uint64_t n){return sparse_mode&&a>=0x1000&&a<0x20000&&n<=0x20000-a?(const void *)(uintptr_t)1:NULL;}
 int nvn_sparse_address_translate(uint64_t a,uint64_t n,uint64_t *p){if(sparse_fragmented||!nvn_sparse_address_pool(a,n))return 0;*p=0x800000+(a-0x1000);return 1;}
@@ -74,6 +74,7 @@ static void cpu_ready(uint64_t a,uint64_t n){address=a;length=n;reads++;}
 STAGE
 static void reset(void){g_ngw=g_nubd=g_fence=done=waits=cuts=resumes=ended=0;g_vk_cpu_ready=1;sparse_mode=sparse_fragmented=0;}
 int main(void){
+ reset();invalidations=0;vk_gpu_wrote(100,8);vk_gpu_wrote(102,4);assert(invalidations==2 && g_ngw==1);
  reset();vk_gpu_wrote(100,8);vk_cpu_ready(104,4);assert(cuts==1&&resumes==1&&waits==1);
  reset();vk_gpu_wrote(100,8);vk_cpu_ready(108,4);assert(!cuts&&!waits);
  reset();vk_gpu_wrote(100,8);g_ubd[g_nubd++]=(ubd_t){100,104};g_ubd[g_nubd++]=(ubd_t){104,108};vk_cpu_ready(100,8);assert(!cuts&&!waits);
@@ -107,6 +108,8 @@ int main(void){
  reset();sparse_mode=1;vk_gpu_wrote(0x1010,8);assert(g_ngw==1&&g_gw[0].lo==0x800010&&g_gw[0].hi==0x800018);assert(vk_gpu_pending(0x1010,8));vk_cpu_ready(0x1010,8);assert(waits==1&&cuts==1&&resumes==1);
  reset();sparse_mode=1;vk_gpu_wrote(0x1010,8);g_ubd[g_nubd++]=(ubd_t){0x1010,0x1018};vk_cpu_ready(0x1010,8);assert(!waits&&!cuts);
  reset();sparse_mode=1;sparse_fragmented=1;vk_gpu_wrote(0x800010,8);assert(vk_gpu_pending(0x1010,8));vk_cpu_ready(0x1010,8);assert(waits==1&&cuts==1&&resumes==1);
+ reset();sparse_mode=1;sparse_fragmented=1;vk_gpu_wrote(0x1010,8192);g_fence=1;
+ assert(vk_gpu_pending(0x800010,8));vk_cpu_ready(0x800010,8);assert(waits==1&&!cuts&&!vk_gpu_pending(0x800010,8));
  puts("GPU readiness current/prior/coverage/pressure and descriptor bounds PASS");
 }
 """

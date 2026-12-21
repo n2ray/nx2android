@@ -1309,6 +1309,7 @@ void vk_sparse_drop(uint64_t vbase) {
 extern int g_pool_slots;   // gfx_vk_exec.c: DM_VK_POOL_SLOTS (live)
 // back: a lazy pool is given its buffer (vk_pool_of); 0: it is only found (mtl_addr: the CPU's address of shader code at SetShaders, which the GPU may never read)
 static vkpool_t *pool_find(uint64_t addr, uint64_t len, int back) {
+    if (len > UINT64_MAX - addr) return NULL;
     // the pools this thread found, while none was added or removed: the replay looks up every buffer binding of every draw, and the read lock alone was ~6% of it.
     // One slot per hash of the address's 4 KB page (a hit is checked against the pool's range, so a slot shared by two pages only costs a miss). The last four
     // pools found, tried in turn, were too few for Breath of the Wild: it keeps over 4,096 pools live and a frame's draws bind buffers in hundreds of them, so
@@ -2320,10 +2321,15 @@ static int gpu_physical_range(uint64_t *a, uint64_t n) {
 }
 void vk_gpu_wrote(uint64_t a, uint64_t n) {
     if (!n || a > UINT64_MAX - n) return;
-    if (!gpu_physical_range(&a, n)) { vk_readback_unknown(); return; }   // a fragmented sparse write cannot be narrowed to one physical interval
+    // A fragmented sparse write has no single physical interval. Preserve its fence
+    // for CPU readers and invalidate all bridges, without inventing a copy-back range.
+    int mapped = gpu_physical_range(&a, n);
+    if (!mapped) { vk_readback_unknown(); a = 0; n = UINT64_MAX; }
     uint64_t f = g_fence + 1;
-    if (g_tp_hook) g_tp_hook(a, n, f, __builtin_return_address(0));
-    if (g_tw_hook) g_tw_hook(a, n, f, NULL);
+    if (mapped && g_tp_hook) g_tp_hook(a, n, f, __builtin_return_address(0));
+    if (mapped && g_tw_hook) g_tw_hook(a, n, f, NULL);
+    // A bridge may have been refreshed between two writes covered by the same fence.
+    vk_cross_invalidate(a, n);
     for (size_t i = g_ngw; i-- > 0 && g_gw[i].fence == f;) if (g_gw[i].lo <= a && a + n <= g_gw[i].hi) return;
     if (g_ngw == g_cgw) {
         uint64_t done = vk_fence_done(); size_t o = 0;
@@ -2340,8 +2346,7 @@ void vk_gpu_wrote(uint64_t a, uint64_t n) {
         g_gw = next; g_cgw = capacity;
     }
     g_gw[g_ngw++] = (gpuw_t){a, a + n, f};
-    sub_gpu_wrote(a, n);
-    vk_cross_invalidate(a, n);
+    if (mapped) sub_gpu_wrote(a, n);
 }
 int vk_gpu_pending(uint64_t a, uint64_t n) {
     if (!n || a > UINT64_MAX - n || !g_ngw) return 0;

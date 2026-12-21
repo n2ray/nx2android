@@ -36,7 +36,9 @@ static VkFilter last_blit_filter;
 static vkimg_t *by_handle(VkImage h) { uintptr_t n=(uintptr_t)h; assert(n>0 && n<=(uintptr_t)nimages); return &images[n-1]; }
 static const vkfmt_t *vk_fmt(int n) {
     static const vkfmt_t f[]={{.vk=VK_FORMAT_R8G8B8A8_UNORM},{.vk=VK_FORMAT_R8G8B8A8_SRGB}, {.vk=VK_FORMAT_B8G8R8A8_UNORM},{.vk=VK_FORMAT_B8G8R8A8_SRGB},{.vk=VK_FORMAT_D32_SFLOAT,.depth=1},{.vk=VK_FORMAT_D16_UNORM,.depth=1},{.vk=VK_FORMAT_D24_UNORM_S8_UINT,.depth=1,.stencil=1},{.vk=VK_FORMAT_D24_UNORM_S8_UINT,.stencil=1}};
+    static const vkfmt_t blocks={.vk=VK_FORMAT_R32G32B32A32_UINT,.is_int=1,.bpb=16};
     switch(n) {
+    case NVN_FORMAT_RGBA32UI:return &blocks;
     case NVN_FORMAT_RGBA8: case NVN_FORMAT_RGBX8:return &f[0];
     case NVN_FORMAT_RGBA8_SRGB:case NVN_FORMAT_RGBX8_SRGB:return &f[1];
     case NVN_FORMAT_BGRA8:case NVN_FORMAT_BGRX8:return &f[2];
@@ -95,7 +97,19 @@ static void vkCmdClearDepthStencilImage(VkCommandBuffer cb,VkImage im,VkImageLay
 static int vk_buf_at(uint64_t a,uint64_t n,VkBuffer *b,VkDeviceSize *o) {(void)a;(void)n;(void)b;(void)o;abort();}
 static void vk_readback_unknown(void) {abort();}
 void vk_gpu_wrote(uint64_t a,uint64_t n) {(void)a;(void)n;abort();}
-static void vkCmdCopyImageToBuffer(VkCommandBuffer cb,VkImage im,VkImageLayout l,VkBuffer b,uint32_t n,const VkBufferImageCopy *r) {(void)cb;(void)im;(void)l;(void)b;(void)n;(void)r;abort();}
+static VkBufferImageCopy rd_bc, wr_bc;
+static void vk_end_pass_land(void) {}
+vkimg_t *vk_bc_copy_target(const tex_t *t,uint32_t level) { assert(t==&dst && level<9);return &images[1]; }
+static void *vk_scratch(VkDeviceSize bytes,VkDeviceSize align,VkBuffer *b,VkDeviceSize *off) {
+    assert(bytes==32 && align==16);*b=(VkBuffer)(uintptr_t)5;*off=16;return &rd_bc;
+}
+static void vkCmdCopyImageToBuffer(VkCommandBuffer cb,VkImage im,VkImageLayout l,VkBuffer b,uint32_t n,const VkBufferImageCopy *r) {
+    assert(im==images[0].img && n==1 && r->bufferOffset==16);rd_bc=*r;
+}
+static void vkCmdCopyBufferToImage(VkCommandBuffer cb,VkBuffer b,VkImage im,VkImageLayout l,uint32_t n,const VkBufferImageCopy *r) {
+    assert(im==images[1].img && n==1 && r->bufferOffset==16);wr_bc=*r;
+}
+
 // DM_VK_DEFER_CLEAR's deferred-clear forwarding is off by default (g_defer_clear == 0), so these are never reached
 static int g_defer_clear, P_cleared;
 static struct { int pass_open; uint32_t pass_w, pass_h; } S;
@@ -112,6 +126,20 @@ static p_copy_t2t setup(int fmt,VkFormat sf,VkFormat df) {
 }
 int main(int argc,char **argv) {
     assert(argc==2);
+    if(!strcmp(argv[1],"bc_tail")) {
+        p_copy_t2t c=setup(NVN_FORMAT_RGBA32UI,VK_FORMAT_R32G32B32A32_UINT,VK_FORMAT_BC3_UNORM_BLOCK);
+        dst.pool=(void *)&images[1];dst.serial=1;dst.d.levels=9;dst.d.width=64;dst.d.height=32;
+        dst.d.target=images[0].target=NVN_TEXTURE_TARGET_2D_ARRAY;
+        images[1].w=256;images[1].h=128;images[1].levels=9;
+        c.sr=(NVNcopyRegion){0,0,1,1,1,2};c.dr=(NVNcopyRegion){0,0,2,1,1,2};
+        c.dv.base_level=7;copy_t2t(&c);
+        assert(rd_bc.imageSubresource.baseArrayLayer==1 && wr_bc.imageSubresource.baseArrayLayer==2);
+        assert(wr_bc.imageSubresource.layerCount==2 && wr_bc.imageSubresource.mipLevel==7);
+        assert(wr_bc.imageExtent.width==2 && wr_bc.imageExtent.height==1 && images[1].gpu_w);
+        c.dv.base_level=8;copy_t2t(&c);assert(wr_bc.imageExtent.width==1);
+        c.dv.base_level=9;assert(!copy_bc_chain(&c));
+        c.dv.base_level=7;c.dr.zoffset=3;assert(!copy_bc_chain(&c));
+    }
     // the other cases check transfer images made and retired per copy (DM_VK_XFER_KEEP=0); "keep" checks the kept ones
     if(strcmp(argv[1],"keep"))setenv("DM_VK_XFER_KEEP","0",1);
     if(!strcmp(argv[1],"keep")) {

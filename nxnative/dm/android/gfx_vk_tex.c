@@ -442,6 +442,32 @@ static void vk_tex_view_drop_all(vkimg_t *im);
 // one over its memory rendered, here it does not. They are linked both ways at creation (up to 8 each), and a sampled image older than an overlapping
 // image's last rendering is logged ([alias] stale read), to find what a game reinterprets
 static uint64_t g_wseq;
+extern uint64_t g_tex_frame;   // presents so far, for the packaged textures' last use (vk_tex_sweep)
+// A block view can declare the parent BC chain, longer than Vulkan permits for its block dimensions.
+// Resolve only a unique live native-BC parent with the same physical layout.
+vkimg_t *vk_bc_copy_target(const tex_t *t, uint32_t level) {
+    vkimg_t *found = NULL;
+    pthread_mutex_lock(&g_img_mu);
+    for (uint32_t i = 0; i < g_by_key.cap; i++) {
+        vkimg_t *p = g_by_key.vals[i];
+        if (!p || p->pool != (uintptr_t)t->pool || p->off != t->off || p->size != (int64_t)t->L.size ||
+            p->layers != t->L.layers || p->target != t->d.target || p->samples > 1 || level >= p->levels) continue;
+        const vkfmt_t *f = vk_fmt(p->nvn_format);
+        if (!f || !f->compressed || f->dec || f->vk != p->fmt || f->bpb != t->L.bpb || f->bw != 4 || f->bh != 4 ||
+            (p->w + 3) / 4 != t->d.width || (p->h + 3) / 4 != t->d.height) continue;
+        akey key; memcpy(&key, g_by_key.keys + (size_t)i * g_by_key.klen, sizeof key);
+        if (key.d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_SPARSE | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET) ||
+            nvn_tex_level_offset(&key.d, level) != nvn_tex_level_offset(&t->d, level)) continue;
+        unsigned h, z, ah, az;
+        nvn_tex_level_tiles(&key.d, level, &h, &z); nvn_tex_level_tiles(&t->d, level, &ah, &az);
+        if (h != ah || z != az) continue;
+        if (found) { found = NULL; break; }
+        found = p;
+    }
+    if (found) found->used = g_tex_frame;
+    pthread_mutex_unlock(&g_img_mu);
+    return found;
+}
 static void alias_link(vkimg_t *im) {
     for (uint32_t i = 0; i < g_by_key.cap; i++) {
         vkimg_t *o = g_by_key.vals[i]; if (!o || o == im || o->pool != im->pool || o->off >= im->off + im->size || im->off >= o->off + o->size) continue;
@@ -460,7 +486,6 @@ static void alias_check(vkimg_t *im) {   // im is about to be sampled
             im->w, im->h, im->nvn_format, im->levels, (long long)im->off, (long long)(im->off + im->size), o->w, o->h, o->nvn_format, o->levels, (long long)o->off, (long long)(o->off + o->size));
     }
 }
-extern uint64_t g_tex_frame;   // presents so far, for the packaged textures' last use (vk_tex_sweep)
 // Images are kept per storage key until their pool goes, so a texture the game streams into memory another texture had before gets an image of its own and the old one
 // stayed: Xenoblade Chronicles 3 streams its field textures through pools that live for good, the device's GPU memory grew by about 470 MB a minute while walking (6.3 GB
 // after 20 minutes) and Android's low-memory killer ended the game. A new image takes over: the images of the same pool over its memory that were not looked up in the
