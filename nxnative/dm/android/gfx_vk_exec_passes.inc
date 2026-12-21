@@ -41,7 +41,7 @@ typedef struct { uint32_t ncol, cfmt[8], cload[8], dfmt, dload, sload, dstore, s
 typedef struct { VkRenderPass rp; uint32_t w, h, layers, n; struct { uint32_t usage, flags, w, h, layers, fmt, fmt2, fmt3, fmt4; } a[9]; } fbkey;   // fmt2..fmt4: a format-listed image's other formats (an imageless framebuffer names the image's whole list)
 static nvn_hmap g_rps = {.klen = sizeof(rpkey)}, g_fbs = {.klen = sizeof(fbkey)}; static pthread_mutex_t g_rp_mu = PTHREAD_MUTEX_INITIALIZER;
 // Without dynamic rendering (a Vulkan 1.1 / 1.2 device, V.has_dynrender) passes must be render pass objects, whatever DM_VK_RP says (vk_init refuses a device with neither)
-static int rp_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_VK_RP"); on = V.has_imageless && (!V.has_dynrender || !(e && !atoi(e))); VKLOG("passes: %s", on ? "render pass objects with imageless framebuffers" : "dynamic rendering"); } return on; }
+static int rp_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_VK_RP"); on = !V.has_msrtss && V.has_imageless && (!V.has_dynrender || !(e && !atoi(e))); VKLOG("passes: %s", on ? "render pass objects with imageless framebuffers" : "dynamic rendering"); } return on; }
 static int fmt_has_depth(uint32_t f) { return f && f != VK_FORMAT_S8_UINT; }
 static int fmt_has_stencil(uint32_t f) { return f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT || f == VK_FORMAT_S8_UINT || f == VK_FORMAT_D16_UNORM_S8_UINT; }
 static VkRenderPass rp_get(const rpkey *k) {
@@ -765,8 +765,29 @@ static int begin_pass(void) {
     if (cut_touch) lrz_touch(dim, (g_lrz_touch & LRZ_CUT) != 0);   // (after the barrier: the earlier command buffer's depth writes come first)
     if (g_x_depth) { da.loadOp = sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; da.storeOp = sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; }
     if (g_x_color) for (int i = 0; i < ncol; i++) ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    static const VkMultisampledRenderToSingleSampledInfoEXT msrtss = {VK_STRUCTURE_TYPE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_INFO_EXT, NULL, VK_TRUE, VK_SAMPLE_COUNT_4_BIT};
+    int mixed = V.has_msrtss && samples == 4 && P_att[8].im && P_att[8].im->samples == 4;
+    unsigned resolve_slots = 0;
+    for (int i = 0; mixed && i < ncol; i++) {
+        if (!ca[i].imageView) continue;
+        vkimg_t *im = P_att[i].im;
+        if (im && im->samples == 4) continue;
+        if (im && im->samples == 1 && im->fmt == P_att[i].fmt &&
+            (im->cflags & VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT))
+            resolve_slots |= 1u << i;
+        else mixed = 0;
+    }
+    mixed = mixed && resolve_slots;
+    if (mixed) {
+        for (int i = 0; i < ncol; i++) if (resolve_slots & (1u << i)) {
+            const vkfmt_t *f = vk_fmt(S.rt_has_cview[i] && S.rt_cview[i].set_format ? S.rt_cview[i].format : S.rt_col[i].d.format);
+            ca[i].resolveMode = f && f->is_int ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_AVERAGE_BIT;
+        }
+        static int logged;
+        if (!logged) { logged = 1; VKLOG("mixed samples: rendering 4x to single-sample colour"); }
+    }
     P_da = da; P_sa = sa; P_cleared = 0;
-    P_ri = (VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {w, h}}, layers, 0, (uint32_t)ncol, P_ca,
+    P_ri = (VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO, mixed ? &msrtss : NULL, 0, {{0, 0}, {w, h}}, layers, 0, (uint32_t)ncol, P_ca,
                              (S.daspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? &P_da : NULL, (S.daspect & VK_IMAGE_ASPECT_STENCIL_BIT) ? &P_sa : NULL};
     S.pass_open = 2; S.pass_w = w; S.pass_h = h; S.samples = samples; S.ncol = ncol; S.bound_pipe = VK_NULL_HANDLE;
     return 1;

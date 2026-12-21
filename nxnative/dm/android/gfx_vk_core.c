@@ -150,8 +150,11 @@ static void driver_row(void) {
 // Set before NativeActivity starts. An empty value explicitly selects the system ICD.
 static const char *g_dm_driver_override(void) { return getenv("NX2A_SELECTED_DRIVER"); }
 
+static int g_invalidate_wait;
 void vk_init(void) {
     static int done; if (done) return; done = 1;
+    const char *wait = getenv("DM_VK_INVALIDATE_WAIT");
+    g_invalidate_wait = wait && atoi(wait);
     // DM_VK_DRIVER=<library>: a Vulkan driver the APK carries (Mesa's Turnip for Adreno; porter --vulkan-driver), loaded through libadrenotools (BSD-2-Clause), which the
     // APK carries beside it with its hook libraries: a second copy of the system's loader in a linker namespace of its own, whose driver is this library. The loader keeps
     // making the surface and the swapchain, which Turnip on Android has none of (the platform loader makes them over VK_ANDROID_native_buffer). TOTKDroid, a port of Tears
@@ -222,6 +225,12 @@ void vk_init(void) {
     if (V.qf == qn) die("[vk] no graphics + compute queue");
     uint32_t ne = 0; vkEnumerateDeviceExtensionProperties(V.pd, NULL, &ne, NULL);
     VkExtensionProperties *ex = calloc(ne, sizeof *ex); vkEnumerateDeviceExtensionProperties(V.pd, NULL, &ne, ex);
+    VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT fm = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_FEATURES_EXT};
+    const char *msrtss = getenv("DM_VK_MSRTSS");
+    if (msrtss && atoi(msrtss) && has_ext(ex, ne, "VK_EXT_multisampled_render_to_single_sampled")) {
+        VkPhysicalDeviceFeatures2 fq = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &fm};
+        vkGetPhysicalDeviceFeatures2(V.pd, &fq);
+    }
     const char *want[] = {"VK_KHR_swapchain", "VK_ANDROID_external_memory_android_hardware_buffer", "VK_EXT_queue_family_foreign", "VK_EXT_custom_border_color",
                           "VK_EXT_robustness2", "VK_EXT_depth_clip_control", "VK_EXT_provoking_vertex", "VK_EXT_index_type_uint8", "VK_EXT_transform_feedback",
                           "VK_GOOGLE_display_timing", "VK_KHR_external_semaphore_fd"};
@@ -281,6 +290,8 @@ void vk_init(void) {
     if (!V.has_timeline) VKLOG("no timeline semaphores (Vulkan 1.2 or VK_KHR_timeline_semaphore): submissions signal fences");
     // dynamic rendering is 1.3 or its extension with the feature on; a loaded pointer does not tell, since the loader hands out a trampoline for core functions the driver lacks
     V.has_dynrender = v13 ? f13.dynamicRendering : featx(xf, nxf, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES)[0];
+    V.has_msrtss = V.has_dynrender && fm.multisampledRenderToSingleSampled && non < sizeof on / sizeof *on;
+    if (V.has_msrtss) on[non++] = VK_EXT_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_EXTENSION_NAME;
     // imageless framebuffers need render pass 2 (gfx_vk_exec.c rp_get): core in 1.2, else its extension
     V.has_draw_count = v12 ? f12.drawIndirectCount : is_on(on, non, "VK_KHR_draw_indirect_count");
     V.has_imageless = v12 ? f12.imagelessFramebuffer : featx(xf, nxf, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES)[0] && is_on(on, non, "VK_KHR_create_renderpass2");
@@ -374,6 +385,7 @@ void vk_init(void) {
     VkBaseOutStructure *t = ff.pNext; while (t->pNext) t = t->pNext;   // the queried chain (core / promoted features), then the extensions'
     fdv.pNext = V.has_xfb ? (void *)&fxf : (void *)&fu8;
     t->pNext = V.has_divisor ? (VkBaseOutStructure *)&fdv : V.has_xfb ? (VkBaseOutStructure *)&fxf : (VkBaseOutStructure *)&fu8;
+    if (V.has_msrtss) { fm.pNext = ff.pNext; ff.pNext = &fm; }
     VkPhysicalDeviceFeatures2 enf = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, ff.pNext, en};
     float prio = 1;
     VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, V.qf, 1, &prio};
@@ -2697,8 +2709,49 @@ void mtl_sub_index(const uint64_t *h, int n) { (void)h; (void)n; }
 void mtl_exec_rest(const uint64_t *h, int n) { (void)h; (void)n; }
 
 // completion: a queue of committed submissions, each with its CPU-visible effects
-typedef struct cpend { uint64_t fence, frame; post_op *ops; int n; int slot, rslot; int npass; pass_meta pmeta[PASSQ]; struct cpend *next; } cpend;
+typedef struct cpend { uint64_t fence, frame; post_op *ops; int n; int slot, rslot; int npass; pass_meta pmeta[PASSQ]; struct cpend *next;
+    int nwrites;
+    struct { uint64_t lo, hi; } writes[];
+} cpend;
 static cpend *g_ch, *g_ct; static pthread_mutex_t g_cmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_ccv = PTHREAD_COND_INITIALIZER;
+// g_sub_lock serializes commits. Expose the final write set to readers before
+// vkQueueSubmit, but keep the completion thread off the unsubmitted VkFence.
+static cpend *g_submitting;  // protected by g_cmu, like g_ch
+static int invalidate_wait_enabled(void) {
+    return g_invalidate_wait;
+}
+
+// The completion list holds immutable ranges until CPU copy-back is done.
+// Never inspect the replay thread's open submission from a guest thread.
+static uint64_t invalidate_fence(const cpend *head, uint64_t lo, uint64_t hi, int mapped) {
+    uint64_t fence = 0;
+    for (const cpend *c = head; c; c = c->next) {
+        for (int i = 0; i < c->nwrites; ++i) {
+            if (!mapped || (c->writes[i].lo < hi && lo < c->writes[i].hi)) {
+                fence = c->fence;
+                break;
+            }
+        }
+    }
+    return fence;
+}
+
+static uint64_t invalidate_target(const cpend *queued, const cpend *submitting, uint64_t lo, uint64_t hi, int mapped) {
+    // The submitting fence is newer than every queued fence. An unrelated
+    // submission must not hide an earlier write or delay its reader.
+    uint64_t f = invalidate_fence(submitting, lo, hi, mapped);
+    return f ? f : invalidate_fence(queued, lo, hi, mapped);
+}
+
+void vk_invalidate_mapped(uint64_t addr, uint64_t len) {
+    if (!len || addr > UINT64_MAX - len || !invalidate_wait_enabled()) return;
+    int mapped = gpu_physical_range(&addr, len);
+    pthread_mutex_lock(&g_cmu);
+    uint64_t fence = invalidate_target(g_ch, g_submitting, addr, addr + len, mapped);
+    pthread_mutex_unlock(&g_cmu);
+    if (fence) mtl_wait(fence, UINT64_MAX);
+}
+
 uint64_t guest_ns(void);
 static uint64_t gpu_ticks(void) { uint64_t g = guest_ns(); if (!g) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); g = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; } return g * DM_GAME_GPU_TICK_NUM / 625; }   // profile gpu_tick_rate: 19.2 MHz (12 per 625 ns) or 614.4 MHz (384)
 // GPU time per NVN frame (the sum of its submissions' timestamp spans), for the timing line's GPU column: the frame a submission belongs to is the one being replayed
@@ -2864,13 +2917,26 @@ uint64_t mtl_sub_commit(void) {
         if (f > NFRING) mtl_wait(f - NFRING, ~0ull);
         fe = g_fring[f % NFRING]; VKCHK(vkResetFences(V.dev, 1, &fe)); si.pNext = NULL; si.signalSemaphoreCount = 0;
     }
+    int nwrites = s->ngw && invalidate_wait_enabled() ? s->ngw : 0;
+    cpend *c = calloc(1, sizeof *c + nwrites * sizeof c->writes[0]);
+    if (!c) die("[vk] cannot allocate pending submission");
+    c->nwrites = nwrites;
+    if (nwrites) memcpy(c->writes, s->gw, nwrites * sizeof c->writes[0]);
+    c->fence = f;
+    if (nwrites) {
+        pthread_mutex_lock(&g_cmu);
+        g_submitting = c;
+        pthread_mutex_unlock(&g_cmu);
+    }
     struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0); pthread_mutex_lock(&g_vk_queue_mu); VkResult r = vkQueueSubmit(V.q, 1, &si, fe); pthread_mutex_unlock(&g_vk_queue_mu); clock_gettime(CLOCK_MONOTONIC, &t1); g_ns_submit += (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec));
     if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit: %d (device lost?)", r); }
     s->fence = f;
-    cpend *c = calloc(1, sizeof *c); c->fence = f; c->frame = __atomic_load_n(&g_cur_frame, __ATOMIC_RELAXED); c->n = s->npost; c->rslot = g_cur; c->slot = s->no_ts ? -1 : g_cur; s->no_ts = 0;
+    c->frame = __atomic_load_n(&g_cur_frame, __ATOMIC_RELAXED); c->n = s->npost; c->rslot = g_cur; c->slot = s->no_ts ? -1 : g_cur; s->no_ts = 0;
     c->npass = g_npass[g_cur]; memcpy(c->pmeta, g_pmeta[g_cur], sizeof(pass_meta) * (size_t)c->npass);
     if (s->npost) { c->ops = malloc(s->npost * sizeof *c->ops); memcpy(c->ops, s->post, s->npost * sizeof *c->ops); }
-    pthread_mutex_lock(&g_cmu); if (g_ct) g_ct->next = c; else g_ch = c; g_ct = c; pthread_cond_signal(&g_ccv); pthread_mutex_unlock(&g_cmu);
+    pthread_mutex_lock(&g_cmu);
+    g_submitting = NULL;  // atomic handoff to the completion list
+    if (g_ct) g_ct->next = c; else g_ch = c; g_ct = c; pthread_cond_signal(&g_ccv); pthread_mutex_unlock(&g_cmu);
     s->npost = 0; g_cur = -1;
     pthread_mutex_unlock(&g_sub_lock);
     return f;

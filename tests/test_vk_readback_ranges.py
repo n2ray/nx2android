@@ -81,3 +81,73 @@ int main(void) {
             c.write_text(harness, encoding='utf-8')
             subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True, timeout=15)
+
+    @unittest.skipUnless(shutil.which('cc'), 'a host C compiler is required')
+    def test_invalidate_waits_for_latest_overlapping_submission(self):
+        dm = Path(__file__).resolve().parents[1] / 'nxnative/dm/android'
+        core = (dm/'gfx_vk_core.c').read_text(encoding='utf-8')
+        harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef struct cpend {
+    uint64_t fence;
+    struct cpend *next;
+    int nwrites;
+    struct { uint64_t lo, hi; } writes[2];
+} cpend;
+#include <pthread.h>
+static pthread_mutex_t g_cmu = PTHREAD_MUTEX_INITIALIZER;
+static cpend *g_ch, *g_submitting;
+static uint64_t waited;
+static int enabled = 1;
+static int invalidate_wait_enabled(void) { return enabled; }
+static int gpu_physical_range(uint64_t *a, uint64_t n) { return 1; }
+static int mtl_wait(uint64_t f, uint64_t timeout) {
+    assert(pthread_mutex_trylock(&g_cmu) == 0);
+    pthread_mutex_unlock(&g_cmu);
+    waited = f;
+    return 1;
+}
+FUNCTION
+int main(void) {
+    cpend last = {9, NULL, 1, {{50, 60}}};
+    cpend mid = {7, &last, 2, {{0, 5}, {15, 25}}};
+    cpend first = {2, &mid, 1, {{10, 20}}};
+    assert(invalidate_fence(NULL, 10, 16, 1) == 0);
+    assert(invalidate_fence(&first, 5, 10, 1) == 0);
+    assert(invalidate_fence(&first, 10, 15, 1) == 2);
+    assert(invalidate_fence(&first, 14, 16, 1) == 7);
+    assert(invalidate_fence(&first, 25, 50, 1) == 0);
+    assert(invalidate_fence(&first, 25, 50, 0) == 9);
+    cpend pending = {11, NULL, 1, {{20, 30}}};
+    assert(invalidate_target(&first, &pending, 10, 15, 1) == 2);
+    assert(invalidate_target(&first, &pending, 15, 20, 1) == 7);
+    assert(invalidate_target(&first, &pending, 19, 21, 1) == 11);
+    assert(invalidate_target(NULL, &pending, 25, 26, 1) == 11);
+    assert(invalidate_target(&first, &pending, 30, 50, 1) == 0);
+    assert(invalidate_target(&first, &pending, 30, 50, 0) == 11);
+    g_ch = &first;
+    g_submitting = &pending;
+    vk_invalidate_mapped(10, 5);
+    assert(waited == 2);
+    vk_invalidate_mapped(19, 2);
+    assert(waited == 11);
+    waited = 0;
+    vk_invalidate_mapped(30, 20);
+    vk_invalidate_mapped(20, 0);
+    vk_invalidate_mapped(UINT64_MAX - 1, 2);
+    enabled = 0;
+    vk_invalidate_mapped(19, 2);
+    assert(waited == 0);
+    last.next = &pending;
+    assert(invalidate_target(&first, NULL, 19, 21, 1) == 11);
+}
+'''.replace('FUNCTION', csrc.function(core, 'static uint64_t invalidate_fence(') + '\n' +
+            csrc.function(core, 'static uint64_t invalidate_target(') + '\n' +
+            csrc.function(core, 'void vk_invalidate_mapped('))
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'invalidate'
+            subprocess.run(['cc', '-pthread', '-std=c11', '-Wall', '-Werror', '-x', 'c', '-', '-o', str(exe)],
+                           input=harness, text=True, check=True)
+            subprocess.run([str(exe)], check=True, timeout=15)

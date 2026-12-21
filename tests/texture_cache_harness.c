@@ -14,7 +14,7 @@ typedef int pthread_mutex_t;
 typedef struct { int depth,stencil,vk; } vkfmt_t;
 typedef struct vkimg {
     uint64_t pool,used,pkg_used,pkg_vgen,pkg_stamp,pkg_seen,pkg_hash;
-    int64_t off,size; int flags,looked,packaged,pkg_sparse,pkg_released,pkg_nohash,gpu_w;
+    int64_t off,size; int flags,looked,packaged,pkg_sparse,pkg_watch,pkg_released,pkg_nohash,gpu_w;
     const void *pkg_span,*pkg_mem,*lin_mem;size_t pkg_len,lin_len;
     void *img,*mem,*sub,*full;
     struct vkimg *bc_draw; void *bc_tex; // No compressed-format stand-in in this family fixture.
@@ -41,8 +41,12 @@ static void vk_tex_prepare(int cb,vkimg_t *im) {(void)cb;im->content=0;}
 static int lin_copy(vkimg_t *im,const tex_t *t,const vkfmt_t *f) {(void)im;(void)t;(void)f;return 0;}
 static int packaged_tex(const tex_t *t) {return t->has_pkg_data || t->has_layout || (written&(1u<<(t->serial-1)));}
 int nvn_ft_written(const tex_t *t) {(void)t;return 0;}
+static int watch_zero, gpu_alias, fill_during_protect;
+static int mem_any(const uint8_t *p,uint64_t n){return n && p[0];}
+static int cpu_storage_gpu_written(const tex_t *t){(void)t;return gpu_alias;}
+static const void *nvn_dirty_span(const void *p,size_t n){return n?p:NULL;}
 /* CONTENT KIND */
-static int cpu_content_tex(const tex_t *t,const vkfmt_t *f) {(void)t;(void)f;return TEX_CONTENT_NONE;}
+static int cpu_content_tex(const tex_t *t,const vkfmt_t *f) {(void)t;(void)f;return watch_zero ? TEX_CONTENT_WATCH : TEX_CONTENT_NONE;}
 static uint64_t dirty_stamp=1;
 static uint64_t nvn_dirty_now(void) {return dirty_stamp;}
 static uint64_t pkg_hash(const uint8_t *mem,size_t size) {(void)size;return mem[0];}
@@ -58,11 +62,14 @@ static void pkg_upload(vkimg_t *im,const tex_t *t,const vkfmt_t *f,int track_wri
     im->pkg_seen=im->pkg_stamp=nvn_dirty_now();
     im->pkg_hash=pkg_hash(t->mem,t->L.size);im->pkg_mem=t->mem;im->pkg_span=t->mem;im->pkg_len=t->L.size;
 }
-static int nvn_sparse_pool(const void *p) { (void)p; return 0; }
+static int sparse_pool_active;
+static int nvn_sparse_pool(const void *p) { (void)p; return sparse_pool_active; }
 static uint64_t nvn_sparse_gen(void) { return 0; }
 static int nvn_sparse_since(const void *pool,uint64_t addr,size_t size,uint64_t gen,uint64_t stamp) {(void)pool;(void)addr;(void)size;(void)gen;(void)stamp;return 0;}
 static int nvn_dirty_since_span(const void *span,const void *mem,size_t size,uint64_t stamp) {(void)span;(void)mem;(void)size;return stamp<dirty_stamp;}
-static void nvn_dirty_protect(const void *mem,size_t size) {(void)mem;(void)size;}
+static void nvn_dirty_protect(const void *mem,size_t size) {
+    if (fill_during_protect && size) { ((uint8_t *)mem)[0]=0x57; fill_during_protect=0; }
+}
 /* CACHE KEYS */
 /* CACHE LIFETIME */
 #define getenv fixture_getenv
@@ -82,6 +89,31 @@ static void reset(void) {
 }
 static int same(tex_t a,tex_t b) {reset();vkimg_t *x=vk_tex_(&a),*y=vk_tex_(&b);assert(x && y);return x==y;}
 int main(void) {
+    tex_t late=base_tex(NVN_FORMAT_RGBA8,99);
+    watch_zero=1;storage[0]=0;
+    unsigned start=uploads;
+    vkimg_t *pending=vk_tex_(&late);
+    assert(pending->pkg_watch && uploads==start);
+    dirty_stamp++;assert(vk_tex_(&late)==pending && uploads==start);
+    storage[0]=0x71;dirty_stamp++;
+    assert(vk_tex_(&late)==pending && pending->content==0x71 && uploads==start+1);
+    assert(!pending->pkg_watch && pending->packaged);
+    reset();storage[0]=0;pending=vk_tex_(&late);
+    pending->gpu_w=1;pending->content=0x22;storage[0]=0x83;dirty_stamp++;
+    assert(vk_tex_(&late)==pending && pending->content==0x22 && !pending->pkg_watch);
+    reset();storage[0]=0;pending=vk_tex_(&late);
+    gpu_alias=1;storage[0]=0x64;dirty_stamp++;
+    assert(vk_tex_(&late)==pending && !pending->packaged && uploads==start+1);
+    gpu_alias=0;reset();storage[0]=0;fill_during_protect=1;
+    pending=vk_tex_(&late);
+    assert(pending->packaged && pending->content==0x57 && uploads==start+2);
+    reset();storage[0]=0;pending=vk_tex_(&late);
+    uint8_t replacement[sizeof storage]={0};
+    tex_t rebound=late;rebound.mem=replacement;
+    assert(vk_tex_(&rebound)==pending && pending->pkg_watch && pending->pkg_mem==replacement);
+    replacement[0]=0x35;dirty_stamp++;
+    assert(vk_tex_(&rebound)==pending && pending->content==0x35 && !pending->pkg_watch);
+    reset();watch_zero=0;storage[0]=0x83;
     const int families[2][4]={{NVN_FORMAT_RGBA8,NVN_FORMAT_RGBA8_SRGB,NVN_FORMAT_RGBX8,NVN_FORMAT_RGBX8_SRGB},
                              {NVN_FORMAT_BGRA8,NVN_FORMAT_BGRA8_SRGB,NVN_FORMAT_BGRX8,NVN_FORMAT_BGRX8_SRGB}};
     for(int family=0;family<2;family++)for(int array=0;array<2;array++)for(int i=0;i<4;i++)for(int j=0;j<4;j++) {
@@ -151,6 +183,48 @@ int main(void) {
     part_im->gpu_w=1;storage[0]=0x44;dirty_stamp++;
     assert(vk_tex_(&pkg)==part_im && !last_since_set);
     g_pkg_part_env=NULL;
+    storage[0]=0x83;
+    // Sparse images can be rebuilt after eviction, but GPU contents must survive.
+    reset();
+    sparse_pool_active=1;
+    tex_t sparse=base_tex(NVN_FORMAT_RGBA8,1);
+    sparse.d.flags=NVN_TEXTURE_FLAGS_SPARSE;
+    vkimg_t *cached=vk_tex_(&sparse);
+    cached->pkg_sparse=1;
+    cached->packaged=1;
+    g_tex_frame=1799;
+    assert(evict_idle_sparse(1800)==0);
+    assert(vk_tex_(&sparse)==cached);
+    g_tex_frame=1800;
+    assert(evict_idle_sparse(1800)==0);
+    g_tex_frame=3599;
+    cached->gpu_w=1;
+    assert(evict_idle_sparse(1800)==0);
+    cached->gpu_w=0;
+    assert(evict_idle_sparse(1800)==1 && !g_by_key.n && !g_img_n);
+    storage[0]=0x57;
+    assert(vk_tex_(&sparse)->content==0x57 && !last_since_set);
+    // Deletion rehashes the table. Drain more than two batches without
+    // touching a GPU-owned image or a normal packaged texture.
+    reset();
+    for (int i=0; i<65; ++i) {
+        sparse.off=(int64_t)i*sizeof storage;
+        cached=vk_tex_(&sparse);
+        cached->pkg_sparse=1;
+        cached->packaged=1;
+    }
+    cached->gpu_w=1;
+    sparse_pool_active=0;
+    pkg.off=65*sizeof storage;
+    vkimg_t *ordinary=vk_tex_(&pkg);
+    g_tex_frame=1800;
+    assert(evict_idle_sparse(1800)==32);
+    assert(evict_idle_sparse(1800)==32);
+    assert(evict_idle_sparse(1800)==0 && g_img_n==2);
+    assert(vk_tex_(&pkg)==ordinary);
+    sparse_pool_active=1;
+    assert(vk_tex_(&sparse)==cached);
+    sparse_pool_active=0;
     storage[0]=0x83;
     // A real differing layout remains different even with equal formats.
     b=a;b.serial=2;b.has_layout=1;b.d.pkg_block_h=2;assert(!same(a,b));a.d.pkg_block_h=2;assert(same(a,b));

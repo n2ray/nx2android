@@ -277,8 +277,17 @@ static vkimg_t *img_new(const tex_t *t, const vkfmt_t *f) {
             fli.viewFormatCount = nfl; }
         ci.flags &= ~(VkImageCreateFlags)VK_IMAGE_CREATE_EXTENDED_USAGE_BIT; if (nfl == 1) ci.flags &= ~(VkImageCreateFlags)VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     }
+    if (V.has_msrtss && im->samples == 1 && ci.imageType == VK_IMAGE_TYPE_2D && !f->compressed && (ci.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+        VkImageFormatProperties props;
+        VkImageCreateFlags flags = ci.flags | VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT;
+        if (vkGetPhysicalDeviceImageFormatProperties(V.pd, ci.format, ci.imageType, ci.tiling, ci.usage, flags, &props) == VK_SUCCESS && (props.sampleCounts & VK_SAMPLE_COUNT_4_BIT)) ci.flags = flags;
+    }
     im->usage = ci.usage; im->cflags = ci.flags;
     VkResult r = vkCreateImage(V.dev, &ci, NULL, &im->img);
+    if (r && (ci.flags & VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT)) {
+        ci.flags &= ~(VkImageCreateFlags)VK_IMAGE_CREATE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_BIT_EXT; im->cflags = ci.flags;
+        r = vkCreateImage(V.dev, &ci, NULL, &im->img);
+    }
     if (r && f->compressed && (ci.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {   // the driver refused the attachment usage on a compressed image: as before, without it
         VKRED_ONCE(96, "compressed image format %#x refused colour-attachment usage (%d): created without it", d->format, r);
         ci.usage &= ~(VkImageUsageFlags)VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; im->usage = ci.usage; r = vkCreateImage(V.dev, &ci, NULL, &im->img); }
@@ -434,7 +443,7 @@ int vk_bc_seed(VkCommandBuffer cb, vkimg_t *d) {
     return 1;
 }
 static int packaged_tex(const tex_t *t);
-enum { TEX_CONTENT_NONE, TEX_CONTENT_TRACKED, TEX_CONTENT_INITIAL };
+enum { TEX_CONTENT_NONE, TEX_CONTENT_TRACKED, TEX_CONTENT_INITIAL, TEX_CONTENT_WATCH };
 static int cpu_content_tex(const tex_t *t, const vkfmt_t *f);
 static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f);
 static void vk_tex_view_drop_all(vkimg_t *im);
@@ -494,7 +503,7 @@ enum { EVICT_KEEP = 60 };
 static uint64_t g_img_n, g_img_bytes, g_img_evicted;   // live images and their bytes, images evicted so far (vk_tex_sweep's line)
 static void img_drop(vkimg_t *im) { if (im->bc_draw) { vkimg_t *d = im->bc_draw; vk_lrz_forget(d); vk_tex_view_drop_all(d); if (d->sub) vk_defer_free_image_sub(d->img, d->sub); else vk_defer_free_image(d->img, d->mem); free(d->bc_tex); free(d); }
     if (im->fb_twin) { vkimg_t *d = im->fb_twin; vk_tex_view_drop_all(d); if (d->sub) vk_defer_free_image_sub(d->img, d->sub); else vk_defer_free_image(d->img, d->mem); free(d); }
-    vk_lrz_forget(im); if (im->lin_mem) nvn_dirty_release(im->lin_mem, im->lin_len); if (im->packaged && !im->pkg_released && im->pkg_mem) nvn_dirty_release(im->pkg_mem, im->pkg_len); g_img_n--; g_img_bytes -= im->size > 0 ? (uint64_t)im->size : 0; alias_unlink(im); vk_tex_view_drop_all(im); if (im->full) vk_defer_free_view(im->full); if (im->sub) vk_defer_free_image_sub(im->img, im->sub); else vk_defer_free_image(im->img, im->mem); free(im); }
+    vk_lrz_forget(im); if (im->lin_mem) nvn_dirty_release(im->lin_mem, im->lin_len); if ((im->packaged || im->pkg_watch) && !im->pkg_released && im->pkg_mem) nvn_dirty_release(im->pkg_mem, im->pkg_len); g_img_n--; g_img_bytes -= im->size > 0 ? (uint64_t)im->size : 0; alias_unlink(im); vk_tex_view_drop_all(im); if (im->full) vk_defer_free_view(im->full); if (im->sub) vk_defer_free_image_sub(im->img, im->sub); else vk_defer_free_image(im->img, im->mem); free(im); }
 static void evict_overlaps(uint64_t pool, int64_t off, int64_t size) {
     akey ks[64]; int n = 0;
     for (uint32_t i = 0; i < g_by_key.cap && n < 64; i++) {
@@ -503,9 +512,31 @@ static void evict_overlaps(uint64_t pool, int64_t off, int64_t size) {
     }
     for (int j = 0; j < n; j++) { vkimg_t *o = nvn_hm_get(&g_by_key, &ks[j]); if (!o) continue; nvn_hm_del(&g_by_key, &ks[j]); img_drop(o); g_img_evicted++; }
 }
+// Called under g_img_mu. Sparse uploads have no pkg_mem for the protection
+// sweep. Only discard images that the sparse lookup can fully reconstruct.
+// Gather keys before deleting: nvn_hm_del can move the remaining entries.
+static unsigned evict_idle_sparse(uint64_t idle_frames) {
+    akey keys[32];
+    unsigned count = 0;
+    for (uint32_t i = 0; i < g_by_key.cap && count < 32; ++i) {
+        const vkimg_t *im = g_by_key.vals[i];
+        if (!im || !im->pkg_sparse || !im->packaged || !(im->flags & NVN_TEXTURE_FLAGS_SPARSE)) continue;
+        if (im->gpu_w || im->bc_draw || im->fb_twin || g_tex_frame - im->used < idle_frames) continue;
+        memcpy(&keys[count++], g_by_key.keys + (size_t)i * g_by_key.klen, sizeof(akey));
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        vkimg_t *im = nvn_hm_get(&g_by_key, &keys[i]);
+        if (!im) continue;
+        nvn_hm_del(&g_by_key, &keys[i]);
+        img_drop(im);
+    }
+    return count;
+}
 static vkimg_t *vk_tex_(const tex_t *t);
 vkimg_t *vk_tex(const tex_t *t) { extern int g_prof_on; extern uint64_t g_prof_ns[8]; struct timespec a, b; if (g_prof_on) clock_gettime(CLOCK_MONOTONIC, &a);
     vkimg_t *im = vk_tex_(t); if (g_prof_on) { clock_gettime(CLOCK_MONOTONIC, &b); g_prof_ns[1] += (uint64_t)((b.tv_sec - a.tv_sec) * 1000000000ll + (b.tv_nsec - a.tv_nsec)); } return im; }
+static int mem_any(const uint8_t *, uint64_t);
+static int cpu_storage_gpu_written(const tex_t *);
 static vkimg_t *vk_tex_(const tex_t *t) {
     if (!t || !t->serial || t->magic != MAGIC('T', 'E', 'X', 0)) return NULL;
     const vkfmt_t *f = vk_fmt(t->d.format);
@@ -551,6 +582,38 @@ static vkimg_t *vk_tex_(const tex_t *t) {
         if (packaged_tex(t) || (im->packaged && !im->gpu_w) || (first && nvn_ft_written(t))) content = TEX_CONTENT_TRACKED;
         else if (first) content = cpu_content_tex(t, f);
     }
+    // Watch only unresolved storage. Recheck after protection so a write
+    // between the initial zero scan and arming the tracker cannot be lost.
+    if (content == TEX_CONTENT_WATCH || im->pkg_watch) {
+        int rebound = im->pkg_watch && t->mem && (im->pkg_mem != t->mem || im->pkg_len != t->L.size);
+        if (im->pkg_watch && (im->gpu_w || content == TEX_CONTENT_TRACKED || rebound)) {
+            if (!im->pkg_released) nvn_dirty_release(im->pkg_mem, im->pkg_len);
+            im->pkg_watch = 0;
+            im->pkg_mem = NULL;
+            if (rebound && !im->gpu_w && content == TEX_CONTENT_NONE) content = cpu_content_tex(t, f);
+        }
+        if (!im->gpu_w && t->mem && (im->pkg_watch || content == TEX_CONTENT_WATCH)) {
+            uint64_t now = nvn_dirty_now();
+            im->pkg_used = g_tex_frame;
+            if (!im->pkg_watch || im->pkg_released ||
+                (now != im->pkg_seen && nvn_dirty_since_span(im->pkg_span, t->mem, t->L.size, im->pkg_stamp))) {
+                im->pkg_span = nvn_dirty_span(t->mem, t->L.size);
+                if (im->pkg_span && !cpu_storage_gpu_written(t)) {
+                    nvn_dirty_protect(t->mem, t->L.size);
+                    im->pkg_stamp = now;
+                    im->pkg_mem = t->mem;
+                    im->pkg_len = t->L.size;
+                    im->pkg_released = 0;
+                    im->pkg_watch = 1;
+                    if (mem_any(t->mem, t->L.size)) {
+                        im->pkg_watch = 0;
+                        content = TEX_CONTENT_TRACKED;
+                    }
+                }
+            }
+            im->pkg_seen = now;
+        }
+    }
     if (content == TEX_CONTENT_INITIAL) pkg_upload(im, t, f, 0, NULL);
     else if (content == TEX_CONTENT_TRACKED) {
         im->pkg_used = g_tex_frame;
@@ -588,12 +651,17 @@ void vk_tex_sweep(void) {
     if (++g_tex_frame % 300) return;
     uint64_t idle = 0, lru = 0, before = nvn_dirty_released();
     pthread_mutex_lock(&g_img_mu);
+    const char *trim = getenv("DM_VK_SPARSE_TRIM");
+    if (trim && atoi(trim)) {
+        unsigned dropped = evict_idle_sparse(PKG_IDLE);
+        if (dropped) VKLOG("sparse textures: retired %u idle images", dropped);
+    }
     pkg_age *v = NULL; size_t nv = 0, cap = 0;
     for (int m = 0; m < 2; m++) {
         nvn_hmap *h = m ? &g_by_serial : &g_by_key;
         for (uint32_t i = 0; i < h->cap; i++) {
             vkimg_t *im = h->vals[i];
-            if (!im || !im->packaged || im->pkg_released || !im->pkg_mem) continue;
+            if (!im || (!im->packaged && !im->pkg_watch) || im->pkg_released || !im->pkg_mem) continue;
             if (g_tex_frame - im->pkg_used >= PKG_IDLE) { nvn_dirty_release(im->pkg_mem, im->pkg_len); im->pkg_released = 1; idle++; continue; }
             if (g_tex_frame - im->pkg_used < PKG_KEEP) continue;
             if (nv == cap) { cap = cap ? cap * 2 : 4096; pkg_age *nw = realloc(v, cap * sizeof *v); if (!nw) break; v = nw; }
@@ -726,7 +794,13 @@ static int cpu_content_tex(const tex_t *t, const vkfmt_t *f) {
     if (!guest_comp && t->d.target != 2 &&
         ((!initial_only && (!tex2d || no_cpu)) || f->depth || f->stencil ||
          (t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE)) || cpu_storage_gpu_written(t))) return 0;
-    if (!mem_any(t->mem, t->L.size)) return 0;
+    if (!mem_any(t->mem, t->L.size)) {
+        // A streamed block texture may be bound before the CPU populates it.
+        if (guest_comp && !no_cpu && t->L.size && !f->depth && !f->stencil &&
+            !(t->d.flags & (NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE)))
+            return TEX_CONTENT_WATCH;
+        return TEX_CONTENT_NONE;
+    }
     if (initial_only) {
         static int n;
         if (n++ < 16) VKLOG("texture %ux%u nvn format %#x at pool %p+%#llx: initial IMAGE data uploaded from CPU_NO_ACCESS storage",

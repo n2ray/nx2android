@@ -77,6 +77,7 @@ int main(void) {
  t.d.flags=NVN_TEXTURE_FLAGS_IMAGE; assert(cpu_content_tex(&t,&rgba)==0); t.d.flags=0;
  pool.flags=NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS; assert(cpu_content_tex(&t,&rgba)==0); pool.flags=0;
  memset(pixels,0,sizeof pixels); assert(cpu_content_tex(&t,&rgba)==0);
+ assert(cpu_content_tex(&t,&bc)==TEX_CONTENT_WATCH);
  pixels[63]=255; assert(cpu_content_tex(&t,&bc)==1);
  assert(cpu_content_tex(&t,&dec_bc)==1);   /* the same for a CPU-decoded BC format, with the 2D switch on */
  /* SPARSE on a physical pool is a 2D table of its own row: uploaded compressed or not (Refunct's block-compressed tables) */
