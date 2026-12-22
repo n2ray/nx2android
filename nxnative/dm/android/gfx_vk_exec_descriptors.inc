@@ -49,9 +49,28 @@ static void shader_cpu_ready(const vkshader_t *s, int stage) {
     }
 }
 static void graphics_cpu_ready(void) { for (int st = 0; st < 3; st++) shader_cpu_ready(S.sh[st], st); }
-static uint32_t ubo_word(int st, int reg, int off) {
-    const p_bind_buf *u = reg >= 0 && reg < 16 ? &S.ubo[st][reg] : NULL; uint32_t v = 0;
-    if (u && u->addr && off >= 0 && (uint64_t)off + 4 <= (u->size ? u->size : 4) && vk_pool_of(u->addr + off, 4)) vk_ubd_read(u->addr + off, 4, (uint8_t *)&v);   // with the deferred updates
+static uint32_t ubo_word(int st, int reg, int64_t off) {
+    if ((unsigned)st >= 6 || (unsigned)reg >= 16 || off < 0) return 0;
+    const p_bind_buf *u = &S.ubo[st][reg];
+    if (!u->addr || (uint64_t)off + 4 > (u->size ? u->size : 4) || u->addr > UINT64_MAX - (uint64_t)off - 4) return 0;
+    uint64_t a = u->addr + off;
+    // Bindless arrays repeatedly validate words in the same chunk. Remember only
+    // its bounds, never a pointer or the handle (even an unchanged UBO can be written).
+    static __thread struct { uint64_t lo, hi; uint32_t gen; } ranges[6][16];
+    typeof(ranges[0][0]) *r = &ranges[st][reg];
+    uint32_t vk_pool_gen(void);
+    uint32_t gen = vk_pool_gen();
+    if (r->gen != gen || a < r->lo || a + 4 > r->hi) {
+        vkpool_t *p = vk_pool_of(a, 4);
+        if (!p) return 0;
+        if (!__atomic_load_n(&p->has_inner, __ATOMIC_ACQUIRE)) {
+            r->lo = p->lo;
+            r->hi = p->hi;
+            r->gen = gen; // a lazy backing or pool mutation during lookup forces a miss next time
+        }
+    }
+    uint32_t v = 0;
+    vk_ubd_read(a, 4, (uint8_t *)&v);
     return v;
 }
 static int ubo_sampler_merge(void) {
@@ -566,7 +585,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             uint64_t a = 0, n = 0;
             if (b->kind == RK_SBUF && b->reg >= 0 && b->reg < 16) { a = S.ssbo[st][b->reg].addr; n = S.ssbo[st][b->reg].size; }
             else if (b->kind == RK_UBO_PTR && b->reg >= 0 && b->reg < 16) { a = S.ubo[st][b->reg].addr; n = S.ubo[st][b->reg].size; }
-            else if (b->kind == RK_SBUF_UBO) { a = (uint64_t)ubo_word(st, b->reg, b->off) | (uint64_t)ubo_word(st, b->reg, b->off + 4) << 32; }
+            else if (b->kind == RK_SBUF_UBO) { a = (uint64_t)ubo_word(st, b->reg, b->off) | (uint64_t)ubo_word(st, b->reg, (int64_t)b->off + 4) << 32; }
             uint64_t guest_a = a, physical = 0; vkpool_t *p = a ? vk_pool_of(a, 1) : NULL;
             if (!p && a && n && nvn_sparse_address_translate(a, n, &physical)) { p = vk_pool_of(physical, n); if (p) a = physical; }
             // across its chunk's end into the pool's next chunk, and the shader only reads memory: bound from a bridge buffer (vk_cross_buf, a GPU copy of the whole range,
@@ -595,7 +614,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             if (nii + (uint32_t)cnt > sizeof ii / sizeof *ii) die("[RED] [vk] image descriptor array exceeds capacity");
             for (int k = 0; k < cnt; k++) {
                 uint64_t h = b->kind == RK_TEX ? vk_tex_slot_handle(S.tex[st], S.img[st], (unsigned)b->reg) :
-                             b->kind == RK_TEX_UBO ? mem_handle(b->count == 1 ? ubo_tex_raw(st, b) : ubo_word(st, b->reg, b->off + 8 * k)) : (b->off >= 0 ? c2_handle(st, b->off + 8 * k) : 0);
+                             b->kind == RK_TEX_UBO ? mem_handle(b->count == 1 ? ubo_tex_raw(st, b) : ubo_word(st, b->reg, (int64_t)b->off + 8LL * k)) : (b->off >= 0 ? c2_handle(st, b->off + 8 * k) : 0);
                 g_tex_sseq = b->kind == RK_TEX && b->reg >= 0 && b->reg < 256 ? S.tex_sseq[st][b->reg] : 0;
                 int num = tex_desc_for(st, b, h, &ii[nii + k], 0);
                 if (num && i < 64) { if (num == 1) g_num_um |= 1ull << i; else g_num_im |= 1ull << i; }

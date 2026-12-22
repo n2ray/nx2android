@@ -227,6 +227,15 @@ int main(void) {
     sparse_pool_active=1;
     tex_t sparse=base_tex(NVN_FORMAT_RGBA8,1);
     sparse.d.flags=NVN_TEXTURE_FLAGS_SPARSE;
+    // A mapped single-level texture above 256 KiB must request upload on first lookup.
+    static uint8_t atlas[512*512*4]={0x61};
+    tex_t large=sparse;
+    large.mem=atlas;
+    large.L.size=sizeof atlas;
+    large.d.width=large.d.height=512;
+    int before_atlas=uploads;
+    assert(vk_tex_(&large)->content==0x61 && uploads==before_atlas+1);
+    reset();
     vkimg_t *cached=vk_tex_(&sparse);
     cached->pkg_sparse=1;
     cached->packaged=1;
