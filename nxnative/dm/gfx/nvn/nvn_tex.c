@@ -118,7 +118,9 @@ void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
         o->layer_size = o->size = (uint64_t)t.bpb * d->width;
         o->align = t.bpb == 12 ? 4 : t.bpb; return;
     }
-    if (d->flags & 0x50) {                                            // LINEAR: row pitch = stride or aligned to 32
+    // LINEAR_RENDER_TARGET (0x40) is linear by itself, with or without LINEAR. Persona 5 Royal creates a 16x16 RGBA8 target with flags 0x44 and stride 128:
+    // block-linear sizing returned 1024 bytes, not the 2048 the game computes, and it asserted ctx.memorySize <= localmemsetupinfo.memorySize at main+0x1028fbc
+    if (d->flags & 0x50) {                                            // LINEAR or LINEAR_RENDER_TARGET: row pitch = stride or aligned to 32 (128 for a render target)
         o->align = (d->flags & 0x40) ? 128 : 32;
         uint32_t stride = d->stride ? d->stride : (t.bpb * blk(w, t.bw) + o->align - 1) & ~(o->align - 1);
         o->layer_size = o->size = (uint64_t)stride * blk(h, t.bh);
@@ -192,6 +194,9 @@ int nvn_tex_sparse_tiles(const nvn_texdesc *d, uint32_t *tw, uint32_t *th, uint3
         uint32_t lwb = blk(mip(w * sx, n), t.bw) * t.bpb, lh = dpl >= 2 ? blk(mip(h * sy, n), t.bh) : 1, ld = dpl >= 3 ? mip(z, n) : 1;
         if (lwb < gw * 64 || lh < 8u << sh || ld < 1u << L.tileD) break;
     }
+    // No tiled level (a texture smaller than one tile is all mip tail): NVN then gives a tile size of 0 (SDK 4.5.0, sdk+0x2d453c). Ys VIII makes its small textures sparse and, when the width
+    // is not 0, asserts that its w × h × bpp copy fills whole tiles: told 128×128 for its 32×32 "white" texture, it printed "nBuffSize >= allocSize" forever before the first frame
+    if (!n) *tw = *th = *td = 0;
     return (int)n;
 }
 
